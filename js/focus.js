@@ -6,10 +6,13 @@ export function setupFocus({ grid, cols, scrollCols, desktopQuery, scrollControl
   function getVisibleBottomPoint(col) {
     const colRect = col.getBoundingClientRect();
     const media = Array.prototype.slice.call(col.querySelectorAll('.media'));
-    const reachedMedia = media.filter(function (item) {
-      return item.getBoundingClientRect().top < colRect.bottom;
+    let anchor = null;
+    media.forEach(function (item) {
+      const rect = item.getBoundingClientRect();
+      if (rect.bottom > colRect.top && rect.bottom <= colRect.bottom) {
+        anchor = item;
+      }
     });
-    const anchor = reachedMedia.length ? reachedMedia[reachedMedia.length - 1] : media[0];
     if (!anchor) return null;
 
     return {
