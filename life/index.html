@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Conway's Game of Life - NCCR Genesis</title>
+  <link rel="stylesheet" href="./cgol.css">
+</head>
+<body class="cgol-page">
+  <main class="cgol-stage" id="cgol-stage">
+    <div class="cgol-frame" id="cgol-frame">
+      <canvas class="cgol-canvas" id="cgol-canvas" aria-label="Game of Life simulation"></canvas>
+    </div>
+    <button class="cgol-panel-toggle" id="panel-toggle" type="button" aria-controls="settings-panel" aria-expanded="true">
+      Hide settings
+    </button>
+    <section class="cgol-panel" id="settings-panel" aria-label="Game of Life settings">
+      <header class="cgol-panel-heading">
+        <h1>Conway's Game of Life</h1>
+        <span class="cgol-shortcut">Press H to hide or show</span>
+      </header>
+      <div class="cgol-panel-body">
+        <fieldset>
+          <legend>Display</legend>
+          <label>
+            <span>Visible rows</span>
+            <input id="zoom" type="range" min="4" max="200" step="1" value="36">
+            <output for="zoom" id="zoom-output">36</output>
+          </label>
+          <label class="cgol-wide-control">
+            <span>Canvas frame</span>
+            <select id="frameMode">
+              <option value="fullscreen">Full viewport</option>
+              <option value="preview">Page preview</option>
+            </select>
+          </label>
+          <label class="cgol-wide-control cgol-preview-setting">
+            <span>Preview width (px)</span>
+            <input id="frameWidth" type="number" min="200" max="1600" step="10" value="600">
+          </label>
+          <label class="cgol-wide-control cgol-preview-setting">
+            <span>Preview height (px)</span>
+            <input id="frameHeight" type="number" min="80" max="1000" step="10" value="150">
+          </label>
+          <label class="cgol-wide-control">
+            <span>Fit mode</span>
+            <select id="fitMode">
+              <option value="contain">Contain</option>
+              <option value="adopt-aspect">Adopt grid aspect</option>
+            </select>
+          </label>
+          <label class="cgol-wide-control">
+            <span>Edges</span>
+            <select id="wrap">
+              <option value="wrap">Wrap around</option>
+              <option value="dead">Dead edges</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Initial scene</legend>
+          <label class="cgol-wide-control">
+            <span>Seed</span>
+            <input id="seed" type="text" value="genesis" maxlength="80">
+          </label>
+          <label>
+            <span>Ash density</span>
+            <input id="ashDensity" type="range" min="0.005" max="0.12" step="0.001" value="0.06">
+            <output for="ashDensity" id="ashDensity-output">0.06</output>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Life rules</legend>
+          <label class="cgol-wide-control">
+            <span>Birth / survival rule</span>
+            <input id="rule" type="text" value="B3/S23" maxlength="24" pattern="[Bb][0-8]*/[Ss][0-8]*" spellcheck="false">
+          </label>
+          <label class="cgol-wide-control">
+            <span>Preset</span>
+            <select id="rulePreset">
+              <option value="B3/S23">Conway (B3/S23)</option>
+              <option value="B3/S12345">Maze (B3/S12345)</option>
+              <option value="B3/S1234">Mazectric (B3/S1234)</option>
+              <option value="B36/S23">HighLife (B36/S23)</option>
+              <option value="B234/S">Serviettes (B234/S)</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Simulation</legend>
+          <label>
+            <span>Ticks per second</span>
+            <input id="ticksPerSecond" type="range" min="1" max="30" step="1" value="8">
+            <output for="ticksPerSecond" id="ticksPerSecond-output">8</output>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Brush</legend>
+          <label>
+            <span>Radius (cells)</span>
+            <input id="brushRadius" type="range" min="0.5" max="8" step="0.5" value="2">
+            <output for="brushRadius" id="brushRadius-output">2</output>
+          </label>
+          <label>
+            <span>Paint probability</span>
+            <input id="brushDensity" type="range" min="0.05" max="1" step="0.05" value="0.8">
+            <output for="brushDensity" id="brushDensity-output">0.8</output>
+          </label>
+          <label class="cgol-wide-control">
+            <span>Shape</span>
+            <select id="brushShape">
+              <option value="disc">Disc</option>
+              <option value="ellipse">Skewed ellipse</option>
+            </select>
+          </label>
+          <label class="cgol-checkbox-row">
+            <span>Brush enabled</span>
+            <input id="brushEnabled" type="checkbox" checked>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Rendering</legend>
+          <label class="cgol-wide-control">
+            <span>Mode</span>
+            <select id="renderMode">
+              <option value="pixels">Pixels</option>
+              <option value="blobs">Blobs</option>
+            </select>
+          </label>
+          <label>
+            <span>Blob radius</span>
+            <input id="blobRadius" type="range" min="0.2" max="0.6" step="0.01" value="0.4">
+            <output for="blobRadius" id="blobRadius-output">0.4</output>
+          </label>
+          <label>
+            <span>Blob threshold</span>
+            <input id="blobThreshold" type="range" min="0.1" max="1.5" step="0.05" value="0.55">
+            <output for="blobThreshold" id="blobThreshold-output">0.55</output>
+          </label>
+          <label>
+            <span>Blob softness</span>
+            <input id="blobSoftness" type="range" min="0.25" max="3" step="0.05" value="1">
+            <output for="blobSoftness" id="blobSoftness-output">1</output>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Colors</legend>
+          <label>
+            <span>Background</span>
+            <input id="bgColor" type="color" value="#101214">
+          </label>
+          <label>
+            <span>Cell color</span>
+            <input id="cellColor" type="color" value="#e7f0e9">
+          </label>
+          <label class="cgol-checkbox-row">
+            <span>Invert colors</span>
+            <input id="invert" type="checkbox">
+          </label>
+        </fieldset>
+
+        <div class="cgol-actions">
+          <button type="button" id="pause">Pause</button>
+          <button type="button" id="step">Single step</button>
+          <button type="button" id="reset-scene">Reset scene</button>
+          <button type="button" id="reseed">Reseed</button>
+          <button type="button" id="clear">Clear</button>
+          <button type="button" id="make-defaults">Make current settings default</button>
+          <button type="button" id="save-png">Save PNG</button>
+        </div>
+        <p class="cgol-drop-hint">Drop a saved PNG anywhere on this page to restore its scene and settings.</p>
+        <p class="cgol-status" id="status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </main>
+  <script id="cgol-messages" type="application/json">{
+    "paused": "Simulation paused",
+    "running": "Simulation running",
+    "webglFallback": "WebGL is unavailable; using the Canvas fallback.",
+    "defaultsSaved": "Defaults saved in this browser. URL settings still take precedence.",
+    "defaultsSaveFailed": "Could not save defaults in this browser.",
+    "defaultsLoadFailed": "Could not load saved defaults; using the built-in settings.",
+    "saved": "PNG saved",
+    "saveFailed": "Could not create the PNG.",
+    "restored": "Scene and settings restored from PNG.",
+    "restoredResized": "Settings restored; cells fitted to the current frame.",
+    "restoreFailed": "Could not restore a CGOL scene from this PNG.",
+    "invalidRule": "Rule must use B/S notation with neighbor counts from 0 to 8.",
+    "hideSettings": "Hide settings",
+    "showSettings": "Show settings",
+    "pauseLabel": "Pause",
+    "resumeLabel": "Resume",
+    "reset": "Ash scene reset"
+  }</script>
+  <script src="./cgol.js"></script>
+</body>
+</html>
