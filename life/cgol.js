@@ -847,6 +847,128 @@
     render();
   }
 
+  function parsePatternText(text) {
+    const lines = text.replace(/\r/g, '').split('\n');
+    let rule = null;
+
+    for (const line of lines) {
+      const ruleMatch = /^#R\s*(B[0-8]*\/S[0-8]*)$/i.exec(line.trim());
+      if (ruleMatch) rule = ruleMatch[1].toUpperCase();
+    }
+
+    if (lines.some(function (line) { return /^\s*x\s*=/.test(line); })) {
+      let payload = '';
+      let width = 0;
+      let height = 0;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const header = /^x\s*=\s*(\d+)\s*,\s*y\s*=\s*(\d+)(?:\s*,\s*rule\s*=\s*([^,\s]+))?/i.exec(trimmed);
+        if (header) {
+          width = Number(header[1]);
+          height = Number(header[2]);
+          if (header[3] && /^B[0-8]*\/S[0-8]*$/i.test(header[3])) rule = header[3].toUpperCase();
+          continue;
+        }
+        if (trimmed[0] === '#') continue;
+        payload += trimmed;
+      }
+
+      const pattern = [];
+      let row = 0;
+      let column = 0;
+      let count = 0;
+      let contentFound = false;
+      for (let i = 0; i < payload.length; i++) {
+        const character = payload[i];
+        if (/^\d$/.test(character)) {
+          count = count * 10 + Number(character);
+          continue;
+        }
+        const repeat = count || 1;
+        count = 0;
+        if (character === 'o') {
+          contentFound = true;
+          for (let n = 0; n < repeat; n++) pattern.push({ x: column++, y: row });
+        } else if (character === 'b' || character === '.') {
+          column += repeat;
+        } else if (character === '$') {
+          row += repeat;
+          column = 0;
+        } else if (character === '!') {
+          break;
+        } else if (/\s/.test(character)) {
+          continue;
+        } else {
+          throw new Error('Unsupported RLE character.');
+        }
+      }
+      if (!contentFound) throw new Error('RLE pattern contains no live cells.');
+      if (width > 0 && height > 0) {
+        for (const cell of pattern) {
+          if (cell.x >= width || cell.y >= height) throw new Error('RLE pattern exceeds its declared dimensions.');
+        }
+      }
+      return { pattern: pattern, rule: rule };
+    }
+
+    if (lines.some(function (line) { return /^#Life\s+1\.06$/i.test(line.trim()); })) {
+      const pattern = [];
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed[0] === '#') continue;
+        const match = /^([+-]?\d+)\s+([+-]?\d+)$/.exec(trimmed);
+        if (!match) throw new Error('Unsupported Life 1.06 format.');
+        pattern.push({ x: Number(match[1]), y: Number(match[2]) });
+      }
+      if (!pattern.length) throw new Error('Pattern contains no live cells.');
+      const minX = Math.min.apply(null, pattern.map(function (cell) { return cell.x; }));
+      const minY = Math.min.apply(null, pattern.map(function (cell) { return cell.y; }));
+      pattern.forEach(function (cell) { cell.x -= minX; cell.y -= minY; });
+      return { pattern: pattern, rule: rule };
+    }
+
+    const pattern = [];
+    let firstPatternRow = -1;
+    for (let y = 0; y < lines.length; y++) {
+      const line = lines[y];
+      if (/^[#!]/.test(line.trim()) || line.trim() === '') continue;
+      if (firstPatternRow === -1) firstPatternRow = y;
+      for (let x = 0; x < line.length; x++) {
+        if (line[x] === 'O' || line[x] === 'o') pattern.push({ x: x, y: y - firstPatternRow });
+        else if (line[x] !== '.' && line[x] !== ' ') throw new Error('Unsupported .cells format.');
+      }
+    }
+    if (!pattern.length) throw new Error('Pattern contains no live cells.');
+    const minX = Math.min.apply(null, pattern.map(function (cell) { return cell.x; }));
+    const minY = Math.min.apply(null, pattern.map(function (cell) { return cell.y; }));
+    pattern.forEach(function (cell) { cell.x -= minX; cell.y -= minY; });
+    return { pattern: pattern, rule: rule };
+  }
+
+  function loadPatternText(text, filename) {
+    const parsed = parsePatternText(text);
+    if (parsed.rule && setRules(parsed.rule)) syncHash();
+
+    const patternWidth = 1 + Math.max.apply(null, parsed.pattern.map(function (cell) { return cell.x; }));
+    const patternHeight = 1 + Math.max.apply(null, parsed.pattern.map(function (cell) { return cell.y; }));
+    const clipped = patternWidth > cols || patternHeight > rows;
+
+    cells.fill(0);
+    nextCells.fill(0);
+    const offsetX = Math.floor((cols - patternWidth) / 2);
+    const offsetY = Math.floor((rows - patternHeight) / 2);
+    parsed.pattern.forEach(function (cell) {
+      const x = offsetX + cell.x;
+      const y = offsetY + cell.y;
+      if (x >= 0 && x < cols && y >= 0 && y < rows) cells[y * cols + x] = 1;
+    });
+    render();
+    setStatus(clipped
+      ? 'Pattern loaded but clipped: ' + filename + ' (' + patternWidth + ' x ' + patternHeight + ')'
+      : 'Loaded pattern: ' + filename + ' (' + patternWidth + ' x ' + patternHeight + ')');
+  }
+
   function resetScene() {
     rebuildScene();
     setStatus(messages.reset);
@@ -1180,6 +1302,23 @@
     document.getElementById('clear').addEventListener('click', clearScene);
     document.getElementById('make-defaults').addEventListener('click', saveDefaults);
     document.getElementById('save-png').addEventListener('click', savePng);
+    const patternFile = document.getElementById('pattern-file');
+    document.getElementById('load-pattern').addEventListener('click', function () {
+      patternFile.click();
+    });
+    patternFile.addEventListener('change', function () {
+      const file = patternFile.files && patternFile.files[0];
+      if (!file) return;
+      file.text().then(function (text) {
+        loadPatternText(text, file.name);
+      }).catch(function (error) {
+        console.error('Could not load CGOL pattern.', error);
+        setStatus(error.message && /^Unsupported|^RLE|^Pattern/.test(error.message)
+          ? error.message
+          : 'Could not load the pattern file.');
+      });
+      patternFile.value = '';
+    });
     panelToggle.addEventListener('click', togglePanel);
 
     document.addEventListener('dragover', function (event) {
@@ -1190,7 +1329,18 @@
     document.addEventListener('drop', function (event) {
       if (!event.dataTransfer || !event.dataTransfer.files.length) return;
       event.preventDefault();
-      event.dataTransfer.files[0].arrayBuffer().then(function (buffer) {
+      const file = event.dataTransfer.files[0];
+      const extension = (file.name.split('.').pop() || '').toLowerCase();
+      if (['cells', 'rle', 'lif', 'life', 'txt'].indexOf(extension) !== -1) {
+        file.text().then(function (text) {
+          loadPatternText(text, file.name);
+        }).catch(function (error) {
+          console.error('Could not load CGOL pattern.', error);
+          setStatus(error.message || 'Could not load the pattern file.');
+        });
+        return;
+      }
+      file.arrayBuffer().then(function (buffer) {
         const snapshot = validateSnapshot(readPngMetadata(buffer));
         if (!snapshot) {
           setStatus(messages.restoreFailed);
