@@ -106,9 +106,26 @@ export function initializeMedia(cols) {
   const isMobile = window.matchMedia('(max-width: 520px)').matches;
   const isDesktop = window.matchMedia('(min-width: 901px)').matches;
   const mediaPromises = new WeakMap();
+  let desktopImagesReady = Promise.resolve();
   const loadOnce = function (element) {
     if (!mediaPromises.has(element)) {
-      mediaPromises.set(element, loadMedia(element));
+      // On desktop, videos wait for the first images so large video
+      // downloads don't starve the images in view on slow connections.
+      if (
+        isDesktop &&
+        element.tagName === 'VIDEO' &&
+        !element.getAttribute('poster') &&
+        element.dataset.poster
+      ) {
+        element.poster = element.dataset.poster;
+      }
+      const start =
+        isDesktop && element.tagName === 'VIDEO'
+          ? desktopImagesReady.then(function () {
+              return loadMedia(element);
+            })
+          : loadMedia(element);
+      mediaPromises.set(element, start);
     }
     return mediaPromises.get(element);
   };
@@ -126,6 +143,22 @@ export function initializeMedia(cols) {
     })();
   } else {
     // Desktop shows the top media of every project immediately.
+    if (isDesktop) {
+      desktopImagesReady = Promise.all(
+        firstMedia
+          .filter(function (element) {
+            return element.tagName === 'IMG';
+          })
+          .map(function (element) {
+            return loadOnce(element);
+          }),
+      ).then(function () {
+        // Give visible teaser images a moment to start before videos.
+        return new Promise(function (resolve) {
+          window.setTimeout(resolve, 300);
+        });
+      });
+    }
     initialMediaReady = Promise.all(
       firstMedia.map(function (element) {
         return loadOnce(element);
