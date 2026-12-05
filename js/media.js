@@ -170,12 +170,7 @@ export function initializeMedia(cols) {
           .map(function (element) {
             return loadOnce(element);
           }),
-      ).then(function () {
-        // Give visible teaser images a moment to start before videos.
-        return new Promise(function (resolve) {
-          window.setTimeout(resolve, 300);
-        });
-      });
+      );
     }
     initialMediaReady = Promise.all(
       firstMedia.map(function (element) {
