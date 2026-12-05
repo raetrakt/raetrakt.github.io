@@ -62,7 +62,7 @@ function applyPoster(video) {
     video.poster = video.dataset.poster;
   }
   const poster = video.getAttribute('poster');
-  if (!poster || !video.parentElement) return;
+  if (!poster || !video.parentElement || video.classList.contains('is-loaded')) return;
   // Mirror the poster as the container background so nothing grey shows
   // between the poster being dropped and the first video frame painting.
   const media = video.parentElement;
@@ -90,6 +90,8 @@ function loadMedia(element) {
     const revealVideo = function () {
       if (element.readyState >= 2 || element.videoWidth > 0) {
         element.classList.add('is-loaded');
+        // The poster backdrop can peek out at subpixel edges once video plays.
+        if (element.parentElement) element.parentElement.style.backgroundImage = '';
       }
     };
 

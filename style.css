@@ -526,8 +526,12 @@ a:active {
   width: 100%;
   aspect-ratio: 3 / 4;
   overflow: hidden;
-  background: #f0f0f0;
+  background: #f4f4f4;
   flex-shrink: 0;
+}
+
+.media:has(> video.is-loaded) {
+  background: transparent;
 }
 
 .media video {
