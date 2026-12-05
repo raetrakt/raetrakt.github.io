@@ -57,6 +57,20 @@ function waitForMedia(element) {
   });
 }
 
+function applyPoster(video) {
+  if (!video.getAttribute('poster') && video.dataset.poster) {
+    video.poster = video.dataset.poster;
+  }
+  const poster = video.getAttribute('poster');
+  if (!poster || !video.parentElement) return;
+  // Mirror the poster as the container background so nothing grey shows
+  // between the poster being dropped and the first video frame painting.
+  const media = video.parentElement;
+  media.style.backgroundImage = `url("${poster}")`;
+  media.style.backgroundSize = 'cover';
+  media.style.backgroundPosition = 'center';
+}
+
 function loadMedia(element) {
   if (!element) return Promise.resolve();
 
@@ -80,9 +94,7 @@ function loadMedia(element) {
     };
 
     element.addEventListener('loadeddata', revealVideo, { once: true });
-    if (!element.getAttribute('poster') && element.dataset.poster) {
-      element.poster = element.dataset.poster;
-    }
+    applyPoster(element);
     if (!element.getAttribute('src') && element.dataset.src) {
       element.src = element.dataset.src;
       element.load();
@@ -210,6 +222,28 @@ export function initializeMedia(cols) {
         };
 
         col.addEventListener('scroll', onScroll, { passive: true });
+      });
+
+      // Once everything above the fold is in, quietly fetch the remaining
+      // images of all columns, interleaved so each column gets a turn.
+      initialMediaReady.then(async function () {
+        // Posters are small; set them first so no video area stays grey.
+        cols.forEach(function (col) {
+          col.querySelectorAll('video').forEach(applyPoster);
+        });
+        const queues = cols.map(function (col) {
+          return getDeferredMedia(col).filter(function (element) {
+            return element.tagName === 'IMG';
+          });
+        });
+        const rounds = Math.max(...queues.map(function (queue) { return queue.length; }));
+        for (let i = 0; i < rounds; i++) {
+          await Promise.all(
+            queues.map(function (queue) {
+              return queue[i] ? loadOnce(queue[i]) : null;
+            }),
+          );
+        }
       });
     }
   }
