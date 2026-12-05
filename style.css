@@ -754,6 +754,10 @@ a:active {
     order: 0;
   }
 
+  .grid .col.mobile-first-project .media {
+    background: #fff;
+  }
+
   .grid .col[data-col='5'] {
     order: 6;
   }
