@@ -57,80 +57,17 @@ function waitForMedia(element) {
   });
 }
 
-function getMobileOnboardingHeight(element) {
-  const media = element.closest('.media');
-  if (!media) return null;
-
-  const width = media.clientWidth || element.getBoundingClientRect().width;
-  const naturalWidth = element.naturalWidth || element.videoWidth || Number(element.width);
-  const naturalHeight = element.naturalHeight || element.videoHeight || Number(element.height);
-  const inlineRatio = media.style.aspectRatio.match(/([\d.]+)\s*\/\s*([\d.]+)/);
-  const aspectRatio =
-    naturalWidth > 0 && naturalHeight > 0
-      ? naturalHeight / naturalWidth
-      : inlineRatio
-        ? Number(inlineRatio[2]) / Number(inlineRatio[1])
-        : 4 / 3;
-
-  return {
-    media,
-    height: width * aspectRatio,
-  };
-}
-
-function revealRemainingMobileMedia(onboardingMedia) {
-  const firstMedia = onboardingMedia.values().next().value;
-  onboardingMedia.forEach(function (element) {
-    if (element === firstMedia) return;
-
-    const child = element.querySelector('img, video');
-    const dimensions = child ? getMobileOnboardingHeight(child) : null;
-    if (!dimensions) return;
-
-    dimensions.media.style.setProperty(
-      '--mobile-onboarding-media-height',
-      `${dimensions.height}px`,
-    );
-    dimensions.media.classList.add('reveal-ready');
-  });
-}
-
-function revealMobileOnboardingMedia(element, onboardingMedia) {
-  const dimensions = getMobileOnboardingHeight(element);
-  if (!dimensions) return;
-
-  const firstMedia = onboardingMedia.values().next().value;
-  if (dimensions.media !== firstMedia || dimensions.media.classList.contains('reveal-ready')) {
-    return;
-  }
-
-  dimensions.media.style.setProperty('--mobile-onboarding-media-height', `${dimensions.height}px`);
-  dimensions.media.classList.add('reveal-ready');
-  revealRemainingMobileMedia(onboardingMedia);
-}
-
-function loadMedia(element, mobileOnboardingMedia) {
+function loadMedia(element) {
   if (!element) return Promise.resolve();
-  const media = element.closest('.media');
-  const isOnboardingMedia = Boolean(media) && mobileOnboardingMedia?.has(media);
 
   if (element.tagName === 'IMG') {
     const revealImage = function () {
       if (element.naturalWidth > 0) {
         element.classList.add('is-loaded');
-        if (isOnboardingMedia) {
-          revealMobileOnboardingMedia(element, mobileOnboardingMedia);
-        }
-      }
-    };
-    const handleImageError = function () {
-      if (isOnboardingMedia) {
-        revealMobileOnboardingMedia(element, mobileOnboardingMedia);
       }
     };
 
     element.addEventListener('load', revealImage, { once: true });
-    element.addEventListener('error', handleImageError, { once: true });
     if (!element.getAttribute('src') && element.dataset.src) {
       element.src = element.dataset.src;
     }
@@ -139,19 +76,10 @@ function loadMedia(element, mobileOnboardingMedia) {
     const revealVideo = function () {
       if (element.readyState >= 2 || element.videoWidth > 0) {
         element.classList.add('is-loaded');
-        if (isOnboardingMedia) {
-          revealMobileOnboardingMedia(element, mobileOnboardingMedia);
-        }
-      }
-    };
-    const handleVideoError = function () {
-      if (isOnboardingMedia) {
-        revealMobileOnboardingMedia(element, mobileOnboardingMedia);
       }
     };
 
     element.addEventListener('loadeddata', revealVideo, { once: true });
-    element.addEventListener('error', handleVideoError, { once: true });
     if (!element.getAttribute('poster') && element.dataset.poster) {
       element.poster = element.dataset.poster;
     }
@@ -177,13 +105,10 @@ export function initializeMedia(cols) {
   const firstMedia = orderedCols.map(getFirstMediaElement).filter(Boolean);
   const isMobile = window.matchMedia('(max-width: 520px)').matches;
   const isDesktop = window.matchMedia('(min-width: 901px)').matches;
-  const mobileFirstProject = document.querySelector('.mobile-first-project');
-  const mobileOnboardingMedia =
-    isMobile && mobileFirstProject ? new Set(getOrderedMediaContainers(mobileFirstProject)) : null;
   const mediaPromises = new WeakMap();
-  const loadOnce = function (element, onboardingMedia) {
+  const loadOnce = function (element) {
     if (!mediaPromises.has(element)) {
-      mediaPromises.set(element, loadMedia(element, onboardingMedia));
+      mediaPromises.set(element, loadMedia(element));
     }
     return mediaPromises.get(element);
   };
@@ -195,7 +120,7 @@ export function initializeMedia(cols) {
     initialMediaReady = (async function () {
       for (const col of orderedCols) {
         for (const element of getColumnMedia(col)) {
-          await loadOnce(element, mobileOnboardingMedia);
+          await loadOnce(element);
         }
       }
     })();
@@ -203,7 +128,7 @@ export function initializeMedia(cols) {
     // Desktop shows the top media of every project immediately.
     initialMediaReady = Promise.all(
       firstMedia.map(function (element) {
-        return loadOnce(element, null);
+        return loadOnce(element);
       }),
     );
 
@@ -215,7 +140,7 @@ export function initializeMedia(cols) {
           entries.forEach(function (entry) {
             if (!entry.isIntersecting) return;
             observer.unobserve(entry.target);
-            loadOnce(entry.target, null);
+            loadOnce(entry.target);
           });
         },
         { threshold: 0 },
@@ -242,7 +167,7 @@ export function initializeMedia(cols) {
           activated = true;
           (async function () {
             for (const element of remainingMedia) {
-              await loadOnce(element, null);
+              await loadOnce(element);
             }
           })();
         };
@@ -267,7 +192,7 @@ export function initializeMedia(cols) {
           entries.forEach(function (entry) {
             if (!entry.isIntersecting) return;
             const el = entry.target;
-            loadOnce(el, null);
+            loadOnce(el);
             obs.unobserve(el);
           });
         });
