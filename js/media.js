@@ -100,6 +100,10 @@ function loadMedia(element) {
   return waitForMedia(element);
 }
 
+export function loadAboutMedia() {
+  document.querySelectorAll('.about-page img[data-src]').forEach(loadMedia);
+}
+
 export function initializeMedia(cols) {
   const orderedCols = getOrderedColumns(cols);
   const firstMedia = orderedCols.map(getFirstMediaElement).filter(Boolean);
@@ -209,6 +213,9 @@ export function initializeMedia(cols) {
       });
     }
   }
+
+  /* The about portrait is only needed once the project media is in. */
+  initialMediaReady.then(loadAboutMedia);
 
   /* Mobile and desktop use explicit queues plus desktop viewport loading. */
   if (isMobile || isDesktop) return;

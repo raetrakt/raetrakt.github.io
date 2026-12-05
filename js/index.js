@@ -1,6 +1,6 @@
 import { initializeLayout } from './layout.js';
 import { setupFocus } from './focus.js';
-import { initializeMedia } from './media.js';
+import { initializeMedia, loadAboutMedia } from './media.js';
 import { setupMobileScrollRail } from './mobile-staircase.js';
 import { setupScrolling } from './scrolling.js';
 
@@ -76,6 +76,7 @@ function setupAbout({ scrollCols, scrollController, focusController }) {
       );
     }
     stage.classList.add('is-about-swapping');
+    if (visible) loadAboutMedia();
 
     if (!visible && wasVisible) {
       stage.classList.add('is-returning');

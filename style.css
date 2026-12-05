@@ -350,10 +350,8 @@ header .about-link {
   animation-fill-mode: forwards;
 }
 
-/* Keep the layout visible when the JavaScript module is unavailable. */
-.grid:not(.is-ready) .col {
-  transform: none;
-}
+/* Until the module marks the grid ready, columns wait below the fold so the
+   intro animation starts from a clean state (see the noscript fallback). */
 
 .col-content {
   display: flex;
@@ -744,7 +742,7 @@ a:active {
     overflow: visible;
     padding-top: 5lh;
     margin-top: 0;
-    transform: none;
+    transform: translateY(100dvh);
     animation: none;
   }
 
