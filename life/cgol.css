@@ -192,6 +192,16 @@ button:hover {
   accent-color: var(--cgol-accent);
 }
 
+.cgol-panel input.cgol-number {
+  width: 4.5rem;
+  min-width: 4.5rem;
+  min-height: 1.85rem;
+  justify-self: end;
+  padding: 0.2rem 0.35rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .cgol-panel input[type="color"] {
   width: 2.5rem;
   height: 1.8rem;
@@ -200,6 +210,16 @@ button:hover {
   border: 1px solid var(--cgol-line);
   border-radius: 0.25rem;
   background: #202725;
+}
+
+.cgol-panel fieldset > label.cgol-color-control {
+  grid-template-columns: minmax(7rem, 1fr) 2.5rem minmax(5.5rem, 1fr);
+}
+
+.cgol-panel .cgol-color-control input[type="text"] {
+  min-width: 5.5rem;
+  font-family: monospace;
+  text-transform: uppercase;
 }
 
 .cgol-panel output {

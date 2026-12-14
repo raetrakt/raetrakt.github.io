@@ -8,7 +8,7 @@
   const panelToggle = document.getElementById('panel-toggle');
   const status = document.getElementById('status');
   const messages = JSON.parse(document.getElementById('cgol-messages').textContent);
-  const context = canvas.getContext('2d', { alpha: false });
+  const context = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' });
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const hash = new URLSearchParams(window.location.hash.slice(1));
   const DEFAULTS_STORAGE_KEY = 'cgol-default-settings-v1';
@@ -31,12 +31,12 @@
     wrap: readBoolean('wrap', true),
     seed: readString('seed', 'genesis'),
     ashDensity: readNumber('ashDensity', 0.06, 0.005, 0.12),
+    loadedPatternAsh: readBoolean('loadedPatternAsh', false),
     rule: readString('rule', 'B3/S23'),
     mask: '11111111',
-    ticksPerSecond: readNumber('ticksPerSecond', reducedMotion ? 2 : 8, 1, 30),
+    ticksPerSecond: readNumber('ticksPerSecond', reducedMotion ? 5 : 30, 1, 240),
     brushRadius: readNumber('brushRadius', 2, 0.5, 8),
     brushDensity: readNumber('brushDensity', 0.8, 0.05, 1),
-    brushShape: readChoice('brushShape', 'disc', ['disc', 'ellipse']),
     brushEnabled: readBoolean('brushEnabled', true),
     renderMode: readChoice('renderMode', 'pixels', ['pixels', 'blobs']),
     blobRadius: readNumber('blobRadius', 0.4, 0.2, 0.6),
@@ -217,12 +217,16 @@
     });
     document.querySelectorAll('input[type="range"]').forEach(updateOutput);
     document.getElementById('rulePreset').value = settings.rule;
+    document.getElementById('bgColorHex').value = settings.bgColor.toUpperCase();
+    document.getElementById('cellColorHex').value = settings.cellColor.toUpperCase();
   }
 
   function updateOutput(eventOrInput) {
     const input = eventOrInput.target || eventOrInput;
     const output = document.getElementById(input.id + '-output');
     if (output) output.value = input.value;
+    const numberInput = document.getElementById(input.id + '-number');
+    if (numberInput) numberInput.value = input.value;
   }
 
   function setRules(value) {
@@ -292,6 +296,54 @@
     let filled = 0;
     let attempts = 0;
     const targetCount = Math.floor(width * height * settings.ashDensity);
+    const attemptLimit = Math.max(width * height * 16, 500);
+
+    while (filled < targetCount && attempts < attemptLimit) {
+      attempts++;
+      const object = pickAshObject(random);
+      const pattern = parseBitmap(object.bitmap);
+      const transformed = transformPattern(pattern, Math.floor(random() * 4), random() < 0.5);
+      if (transformed.width + clearance * 2 > width || transformed.height + clearance * 2 > height) continue;
+      const x = clearance + Math.floor(random() * (width - transformed.width - clearance * 2 + 1));
+      const y = clearance + Math.floor(random() * (height - transformed.height - clearance * 2 + 1));
+      let clear = true;
+      for (let oy = -clearance; oy < transformed.height + clearance && clear; oy++) {
+        for (let ox = -clearance; ox < transformed.width + clearance; ox++) {
+          if (occupied[(y + oy) * width + x + ox]) {
+            clear = false;
+            break;
+          }
+        }
+      }
+      if (!clear) continue;
+      transformed.cells.forEach(function (cell) {
+        const index = (y + cell.y) * width + x + cell.x;
+        target[index] = 1;
+        occupied[index] = 1;
+        filled++;
+      });
+    }
+  }
+
+  function seedAshAroundPattern(target, width, height, seed, loadedCells) {
+    const random = seededRandom(hashString(seed));
+    const occupied = new Uint8Array(width * height);
+    const clearance = 2;
+
+    loadedCells.forEach(function (cell) {
+      for (let oy = -clearance; oy <= clearance; oy++) {
+        for (let ox = -clearance; ox <= clearance; ox++) {
+          const x = cell.x + ox;
+          const y = cell.y + oy;
+          if (x >= 0 && x < width && y >= 0 && y < height) occupied[y * width + x] = 1;
+        }
+      }
+    });
+
+    let filled = 0;
+    let attempts = 0;
+    const availableCount = width * height - occupied.reduce(function (sum, value) { return sum + value; }, 0);
+    const targetCount = Math.floor(Math.max(0, availableCount) * settings.ashDensity);
     const attemptLimit = Math.max(width * height * 16, 500);
 
     while (filled < targetCount && attempts < attemptLimit) {
@@ -770,10 +822,7 @@
     const reach = Math.ceil(radius);
     for (let oy = -reach; oy <= reach; oy++) {
       for (let ox = -reach; ox <= reach; ox++) {
-        const shiftedX = ox + (settings.brushShape === 'ellipse' ? oy * 0.35 : 0);
-        const inside = settings.brushShape === 'ellipse'
-          ? ((shiftedX * shiftedX) / (radius * radius) + (oy * oy) / (radius * radius * 0.45)) <= 1
-          : (ox * ox + oy * oy) <= radius * radius;
+        const inside = (ox * ox + oy * oy) <= radius * radius;
         if (!inside || Math.random() > settings.brushDensity) continue;
         let cellX = x + ox;
         let cellY = y + oy;
@@ -887,7 +936,7 @@
         }
         const repeat = count || 1;
         count = 0;
-        if (character === 'o') {
+        if (character === 'o' || character === 'x' || character === 'y') {
           contentFound = true;
           for (let n = 0; n < repeat; n++) pattern.push({ x: column++, y: row });
         } else if (character === 'b' || character === '.') {
@@ -904,11 +953,6 @@
         }
       }
       if (!contentFound) throw new Error('RLE pattern contains no live cells.');
-      if (width > 0 && height > 0) {
-        for (const cell of pattern) {
-          if (cell.x >= width || cell.y >= height) throw new Error('RLE pattern exceeds its declared dimensions.');
-        }
-      }
       return { pattern: pattern, rule: rule };
     }
 
@@ -958,15 +1002,240 @@
     nextCells.fill(0);
     const offsetX = Math.floor((cols - patternWidth) / 2);
     const offsetY = Math.floor((rows - patternHeight) / 2);
+    const visibleLoadedCells = [];
     parsed.pattern.forEach(function (cell) {
       const x = offsetX + cell.x;
       const y = offsetY + cell.y;
-      if (x >= 0 && x < cols && y >= 0 && y < rows) cells[y * cols + x] = 1;
+      if (x >= 0 && x < cols && y >= 0 && y < rows) {
+        cells[y * cols + x] = 1;
+        visibleLoadedCells.push({ x: x, y: y });
+      }
     });
+    if (settings.loadedPatternAsh) {
+      cells.fill(0);
+      seedAshAroundPattern(cells, cols, rows, settings.seed + ':loaded:' + cols + 'x' + rows, visibleLoadedCells);
+      visibleLoadedCells.forEach(function (cell) {
+        cells[cell.y * cols + cell.x] = 1;
+      });
+    }
     render();
     setStatus(clipped
       ? 'Pattern loaded but clipped: ' + filename + ' (' + patternWidth + ' x ' + patternHeight + ')'
       : 'Loaded pattern: ' + filename + ' (' + patternWidth + ' x ' + patternHeight + ')');
+  }
+
+  // kok-scene:begin
+  const kokSceneClearance = 2;
+  const kokGalaxyRle = 'x = 9, y = 9, rule = B3/S23\n6o1b2o$6o1b2o$7b2o$2o5b2o$2o5b2o$2o5b2o$2o$2o1b6o$2o1b6o!';
+  const kokSceneSideRle = 'x = 14, y = 18, rule = B3/S23\n2o12b$bo12b$bobo10b$2b2o10b$8bo5b$7b2o5b$8bo5b5$5bo8b$5b2o7b$5bo8b$10b\n2o2b$10bobob$12bo$12b2o!';
+  const kokSceneMaxPeriod = 36;
+  const kokSceneRows = 27;
+  const kokSceneExtraRle = 'x = 8, y = 11, rule = B3/S23\n4bo$2b2obo$2o$bob2o$2bo2$5bo$3b2obo$6b2o$2bob2o$3bo!';
+
+  function kokStepCells(live) {
+    const counts = new Map();
+    live.forEach(function (key) {
+      const parts = key.split(',');
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx || dy) {
+            const neighbor = (x + dx) + ',' + (y + dy);
+            counts.set(neighbor, (counts.get(neighbor) || 0) + 1);
+          }
+        }
+      }
+    });
+    const next = new Set();
+    counts.forEach(function (count, key) {
+      if (count === 3 || (count === 2 && live.has(key))) next.add(key);
+    });
+    return next;
+  }
+
+  // Simulates one full period in isolation. The box is the union of every phase, so it is the
+  // true extent the object occupies; non-repeating patterns return null.
+  function kokDescribe(name, pattern, maxPeriod) {
+    const start = new Set(pattern.map(function (cell) { return cell.x + ',' + cell.y; }));
+    let live = start;
+    let period = 0;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const seen = new Set();
+    for (let generation = 1; generation <= maxPeriod; generation++) {
+      live.forEach(function (key) {
+        seen.add(key);
+        const parts = key.split(',');
+        minX = Math.min(minX, Number(parts[0]));
+        maxX = Math.max(maxX, Number(parts[0]));
+        minY = Math.min(minY, Number(parts[1]));
+        maxY = Math.max(maxY, Number(parts[1]));
+      });
+      live = kokStepCells(live);
+      if (live.size === start.size && Array.from(start).every(function (key) { return live.has(key); })) {
+        period = generation;
+        break;
+      }
+    }
+    if (!period) return null;
+    return {
+      name: name,
+      period: period,
+      width: maxX - minX + 1,
+      height: maxY - minY + 1,
+      cells: pattern.map(function (cell) { return { x: cell.x - minX, y: cell.y - minY }; }),
+      // Every cell the object occupies in any phase of its cycle.
+      footprint: Array.from(seen).map(function (key) {
+        const parts = key.split(',');
+        return { x: Number(parts[0]) - minX, y: Number(parts[1]) - minY };
+      }),
+    };
+  }
+
+  function kokOrient(description, flipX, flipY, transpose) {
+    const width = transpose ? description.height : description.width;
+    const height = transpose ? description.width : description.height;
+    function map(cell) {
+      const x = transpose ? cell.y : cell.x;
+      const y = transpose ? cell.x : cell.y;
+      return { x: flipX ? width - 1 - x : x, y: flipY ? height - 1 - y : y };
+    }
+    return {
+      name: description.name,
+      period: description.period,
+      width: width,
+      height: height,
+      cells: description.cells.map(map),
+      footprint: description.footprint.map(map),
+    };
+  }
+
+  // Lays out Kok's Galaxy in the centre with a mirrored 22P36 on each side and a mirrored pair of
+  // 20P4 in the free space between them. Isolation is checked cell by cell against every phase of
+  // every object: at least kokSceneClearance empty cells separate any two objects and the grid edge.
+  function buildKokScene(columns, rowCount) {
+    function insideSafeArea(box) {
+      return box.left >= 0 && box.top >= 0 &&
+        box.left + box.width <= columns &&
+        box.top + box.height <= rowCount;
+    }
+
+    function isIsolated(piece, others) {
+      const occupied = new Set();
+      others.forEach(function (other) {
+        other.footprint.forEach(function (cell) { occupied.add(cell.x + ',' + cell.y); });
+      });
+      return piece.footprint.every(function (cell) {
+        for (let dy = -kokSceneClearance; dy <= kokSceneClearance; dy++) {
+          for (let dx = -kokSceneClearance; dx <= kokSceneClearance; dx++) {
+            if (occupied.has((cell.x + dx) + ',' + (cell.y + dy))) return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function acceptAll(pieces, base) {
+      const accepted = base.slice();
+      for (const piece of pieces) {
+        if (!insideSafeArea(piece) || !isIsolated(piece, accepted)) return null;
+        accepted.push(piece);
+      }
+      return accepted;
+    }
+
+    function place(description, left, top, flipX, flipY) {
+      const oriented = kokOrient(description, flipX, flipY, false);
+      function absolute(cell) { return { x: left + cell.x, y: top + cell.y }; }
+      return {
+        name: oriented.name,
+        period: oriented.period,
+        left: left,
+        top: top,
+        width: oriented.width,
+        height: oriented.height,
+        cells: oriented.cells.map(absolute),
+        footprint: oriented.footprint.map(absolute),
+      };
+    }
+
+    function findMirroredPair(description, base) {
+      for (const transpose of [false, true]) {
+        for (const flipY of [false, true]) {
+          for (const flipX of [false, true]) {
+            const oriented = kokOrient(description, flipX, flipY, transpose);
+            for (let top = 0; top + oriented.height <= rowCount; top++) {
+              for (let left = 0; left <= Math.floor(columns / 2); left++) {
+                const accepted = acceptAll([
+                  place(oriented, left, top, false, false),
+                  place(oriented, columns - left - oriented.width, top, true, false),
+                ], base);
+                if (accepted) return accepted;
+              }
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    const galaxy = kokDescribe('kok-galaxy-p8', parsePatternText(kokGalaxyRle).pattern, kokSceneMaxPeriod);
+    const side = kokDescribe('22p36', parsePatternText(kokSceneSideRle).pattern, kokSceneMaxPeriod);
+    const extra = kokDescribe('20p4', parsePatternText(kokSceneExtraRle).pattern, kokSceneMaxPeriod);
+    if (!galaxy || !side || !extra) return { cells: [], objects: [] };
+    const galaxyLeft = Math.floor((columns - galaxy.width) / 2);
+    const galaxyTop = Math.floor((rowCount - galaxy.height) / 2);
+    // Flush to the left edge and, below, to the bottom edge. Cells beyond the grid are dead, so
+    // touching the edge never changes how an object evolves.
+    const sideLeft = 0;
+
+    let objects = null;
+    let fallback = null;
+    for (let sideTop = rowCount - side.height; sideTop >= 0 && !objects; sideTop--) {
+      const core = acceptAll([
+        place(galaxy, galaxyLeft, galaxyTop, false, false),
+        place(side, sideLeft, sideTop, false, false),
+        place(side, columns - sideLeft - side.width, sideTop, true, false),
+      ], []);
+      if (!core) continue;
+      if (!fallback) fallback = core;
+      objects = findMirroredPair(extra, core);
+    }
+    objects = objects || fallback;
+    if (!objects) return { cells: [], objects: [] };
+
+    const cellList = [];
+    objects.forEach(function (object) {
+      object.cells.forEach(function (cell) { cellList.push(cell); });
+    });
+    return { cells: cellList, objects: objects };
+  }
+  // kok-scene:end
+
+  function loadKokWithAchimCorners() {
+    // The scene is sized to fill a 48 x 27 (16:9) grid edge to edge, so switch the zoom to match.
+    if (settings.zoom !== kokSceneRows) {
+      const zoomInput = document.getElementById('zoom');
+      const zoomNumber = document.getElementById('zoom-number');
+      updateSettings('zoom', kokSceneRows);
+      if (zoomInput) {
+        zoomInput.value = String(kokSceneRows);
+        updateOutput(zoomInput);
+      }
+      if (zoomNumber) zoomNumber.value = String(kokSceneRows);
+      setCanvasSize();
+    }
+    if (setRules('B3/S23')) syncHash();
+    cells.fill(0);
+    nextCells.fill(0);
+    buildKokScene(cols, rows).cells.forEach(function (cell) {
+      cells[cell.y * cols + cell.x] = 1;
+    });
+    render();
+    setStatus('Loaded Kok\'s Galaxy with a mirrored 22P36 oscillator on each side.');
   }
 
   function resetScene() {
@@ -1100,9 +1369,6 @@
       } else if (key === 'fitMode') {
         if (['contain', 'adopt-aspect'].indexOf(value) === -1) return null;
         savedSettings[key] = value;
-      } else if (key === 'brushShape') {
-        if (['disc', 'ellipse'].indexOf(value) === -1) return null;
-        savedSettings[key] = value;
       } else if (key === 'renderMode') {
         if (['pixels', 'blobs'].indexOf(value) === -1) return null;
         savedSettings[key] = value;
@@ -1210,6 +1476,130 @@
     }, 'image/png');
   }
 
+  function videoFilename(extension) {
+    const now = new Date();
+    const timestamp = [
+      now.getUTCFullYear(),
+      String(now.getUTCMonth() + 1).padStart(2, '0'),
+      String(now.getUTCDate()).padStart(2, '0'),
+      '-',
+      String(now.getUTCHours()).padStart(2, '0'),
+      String(now.getUTCMinutes()).padStart(2, '0'),
+      String(now.getUTCSeconds()).padStart(2, '0'),
+    ].join('');
+    return 'cgol-' + filenamePart(settings.seed) + '-' + timestamp + '.' + extension;
+  }
+
+  function waitForVideoFrame(milliseconds) {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, Math.max(0, milliseconds));
+    });
+  }
+
+  function waitForPaint() {
+    return new Promise(function (resolve) {
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(resolve);
+      });
+    });
+  }
+
+  async function exportVideo() {
+    if (!canvas.captureStream || typeof window.MediaRecorder === 'undefined') {
+      setStatus('Video export requires a browser with canvas recording support.');
+      return;
+    }
+
+    const fpsInput = document.getElementById('exportFps');
+    const durationInput = document.getElementById('exportDuration');
+    const stepsInput = document.getElementById('exportSteps');
+    const fps = Math.min(60, Math.max(1, Number(fpsInput.value) || 30));
+    const duration = Math.min(3600, Math.max(1, Number(durationInput.value) || 10));
+    const generationsPerFrame = Math.min(100, Math.max(1, Number(stepsInput.value) || 1));
+    const totalFrames = Math.ceil(fps * duration);
+    const button = document.getElementById('export-video');
+    const wasPaused = paused;
+    const savedCells = cells.slice();
+    const savedNextCells = nextCells.slice();
+
+    const stream = canvas.captureStream(0);
+    const mimeTypes = [
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    let mimeType = '';
+    for (const candidate of mimeTypes) {
+      if (window.MediaRecorder.isTypeSupported(candidate)) {
+        mimeType = candidate;
+        break;
+      }
+    }
+    if (!mimeType) {
+      stream.getTracks().forEach(function (track) { track.stop(); });
+      setStatus('No supported MP4 or WebM video format is available.');
+      return;
+    }
+
+    const chunks = [];
+    const recorder = new window.MediaRecorder(stream, {
+      mimeType: mimeType,
+      videoBitsPerSecond: 100_000_000,
+    });
+    recorder.addEventListener('dataavailable', function (event) {
+      if (event.data.size) chunks.push(event.data);
+    });
+
+    const stopped = new Promise(function (resolve) {
+      recorder.addEventListener('stop', resolve, { once: true });
+    });
+
+    paused = true;
+    button.disabled = true;
+    recorder.start(1000);
+    const exportStart = performance.now();
+
+    try {
+      for (let frame = 0; frame < totalFrames; frame++) {
+        for (let step = 0; step < generationsPerFrame; step++) stepSimulation();
+        render();
+        await waitForPaint();
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && typeof videoTrack.requestFrame === 'function') videoTrack.requestFrame();
+        setStatus('Exporting video: ' + (frame + 1) + ' / ' + totalFrames);
+        // MediaRecorder timestamps frames by wall clock, so schedule against a fixed deadline
+        // instead of adding a fixed delay after the per-frame work.
+        await waitForVideoFrame(exportStart + (frame + 1) * (1000 / fps) - performance.now());
+      }
+      recorder.stop();
+      await stopped;
+
+      const blob = new Blob(chunks, { type: mimeType });
+      if (!blob.size) throw new Error('The encoder produced an empty video.');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const extension = mimeType.indexOf('video/mp4') === 0 ? 'mp4' : 'webm';
+      link.download = videoFilename(extension);
+      link.click();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      setStatus('Video exported');
+    } catch (error) {
+      console.error('Could not export CGOL video.', error);
+      if (recorder.state !== 'inactive') recorder.stop();
+      setStatus('Could not export the video.');
+    } finally {
+      stream.getTracks().forEach(function (track) { track.stop(); });
+      cells = savedCells;
+      nextCells = savedNextCells;
+      paused = wasPaused;
+      button.disabled = false;
+      render();
+    }
+  }
+
   function saveDefaults() {
     try {
       window.localStorage.setItem(DEFAULTS_STORAGE_KEY, JSON.stringify(settings));
@@ -1228,9 +1618,29 @@
         updateSettings(input.id, value);
         if (input.id === 'zoom') setCanvasSize();
       });
+      const numberInput = document.getElementById(input.id + '-number');
+      if (!numberInput) return;
+      numberInput.addEventListener('input', function (event) {
+        const value = Number(event.target.value);
+        const min = Number(input.min);
+        const max = Number(input.max);
+        if (!Number.isFinite(value) || value < min || value > max) return;
+        input.value = String(value);
+        updateOutput(input);
+        updateSettings(input.id, value);
+        if (input.id === 'zoom') setCanvasSize();
+      });
+      numberInput.addEventListener('change', function () {
+        const value = Number(numberInput.value);
+        const min = Number(input.min);
+        const max = Number(input.max);
+        if (!Number.isFinite(value) || value < min || value > max) {
+          numberInput.value = input.value;
+        }
+      });
     });
 
-    ['frameMode', 'fitMode', 'wrap', 'brushShape', 'renderMode'].forEach(function (key) {
+    ['frameMode', 'fitMode', 'wrap', 'renderMode'].forEach(function (key) {
       document.getElementById(key).addEventListener('change', function (event) {
         updateSettings(key, key === 'wrap' ? event.target.value === 'wrap' : event.target.value);
         if (key === 'frameMode' || key === 'fitMode' || key === 'renderMode') updateFitMode();
@@ -1253,6 +1663,24 @@
     ['bgColor', 'cellColor'].forEach(function (key) {
       document.getElementById(key).addEventListener('input', function (event) {
         updateSettings(key, event.target.value);
+        const hexInput = document.getElementById(key + 'Hex');
+        if (hexInput) hexInput.value = event.target.value.toUpperCase();
+        updateStageColor();
+      });
+      const hexInput = document.getElementById(key + 'Hex');
+      hexInput.addEventListener('change', function (event) {
+        let value = event.target.value.trim();
+        if (/^#[0-9a-f]{3}$/i.test(value)) {
+          value = '#' + value[1] + value[1] + value[2] + value[2] + value[3] + value[3];
+        }
+        if (!/^#[0-9a-f]{6}$/i.test(value)) {
+          event.target.value = settings[key].toUpperCase();
+          return;
+        }
+        value = value.toUpperCase();
+        event.target.value = value;
+        document.getElementById(key).value = value;
+        updateSettings(key, value);
         updateStageColor();
       });
     });
@@ -1262,6 +1690,9 @@
     });
     document.getElementById('brushEnabled').addEventListener('change', function (event) {
       updateSettings('brushEnabled', event.target.checked);
+    });
+    document.getElementById('loadedPatternAsh').addEventListener('change', function (event) {
+      updateSettings('loadedPatternAsh', event.target.checked);
     });
 
     document.getElementById('seed').addEventListener('change', function (event) {
@@ -1302,6 +1733,8 @@
     document.getElementById('clear').addEventListener('click', clearScene);
     document.getElementById('make-defaults').addEventListener('click', saveDefaults);
     document.getElementById('save-png').addEventListener('click', savePng);
+    document.getElementById('export-video').addEventListener('click', exportVideo);
+    document.getElementById('load-kok-corners').addEventListener('click', loadKokWithAchimCorners);
     const patternFile = document.getElementById('pattern-file');
     document.getElementById('load-pattern').addEventListener('click', function () {
       patternFile.click();
