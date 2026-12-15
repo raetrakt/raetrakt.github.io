@@ -30,7 +30,8 @@
     fitMode: readChoice('fitMode', 'contain', ['contain', 'adopt-aspect']),
     wrap: readEdges('wrap', 'wrap'),
     seed: readString('seed', 'genesis'),
-    ashDensity: readNumber('ashDensity', 0.06, 0.005, 0.12),
+    ashDensity: readNumber('ashDensity', 0.06, 0.005, 0.2),
+    fill: readChoice('fill', 'ash', ['ash', 'soup']),
     loadedPatternAsh: readBoolean('loadedPatternAsh', false),
     rule: readString('rule', 'B3/S23'),
     mask: '11111111',
@@ -84,6 +85,9 @@
   let rows = 0;
   let cols = 0;
   let cellPx = 0;
+  // While set, the grid keeps a fixed size and the canvas shows a float number of rows of it, centred (see rowRamp).
+  let smoothView = null;
+  let pixelBuffer = new Uint8Array(0);
   let dpr = 1;
   let cells = new Uint8Array(0);
   let nextCells = new Uint8Array(0);
@@ -295,9 +299,33 @@
     return ashObjects[0];
   }
 
-  function seedAsh(target, width, height, seed) {
+  // Random soup: each cell is alive with probability ashDensity. Margin mode fills the margin too, as ash does.
+  function seedSoup(target, width, height, seed) {
     const random = seededRandom(hashString(seed));
-    const occupied = new Uint8Array(width * height);
+    const pad = settings.wrap === 'extend' ? edgeMargin : 0;
+    const fullWidth = width + pad * 2;
+    const full = new Uint8Array(fullWidth * (height + pad * 2));
+    for (let i = 0; i < full.length; i++) full[i] = random() < settings.ashDensity ? 1 : 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) target[y * width + x] = full[(y + pad) * fullWidth + x + pad];
+    }
+    if (pad) pendingWorld = { key: fullWidth + 'x' + (height + pad * 2), data: full };
+  }
+
+  function seedAsh(target, width, height, seed) {
+    if (settings.fill === 'soup') {
+      seedSoup(target, width, height, seed);
+      return;
+    }
+    const random = seededRandom(hashString(seed));
+    // In margin mode, objects may overhang the grid edge. Their full shape is kept in a margin-sized array,
+    // so the part outside the grid exists in the margin world and the visible part does not evolve alone.
+    const overhang = settings.wrap === 'extend';
+    const pad = overhang ? edgeMargin : 0;
+    const fullWidth = width + pad * 2;
+    const fullHeight = height + pad * 2;
+    const occupied = new Uint8Array(fullWidth * fullHeight);
+    const full = new Uint8Array(fullWidth * fullHeight);
     const clearance = 2; // Two dead cells keep neighboring patterns from interacting.
     let filled = 0;
     let attempts = 0;
@@ -310,12 +338,19 @@
       const pattern = parseBitmap(object.bitmap);
       const transformed = transformPattern(pattern, Math.floor(random() * 4), random() < 0.5);
       if (transformed.width + clearance * 2 > width || transformed.height + clearance * 2 > height) continue;
-      const x = clearance + Math.floor(random() * (width - transformed.width - clearance * 2 + 1));
-      const y = clearance + Math.floor(random() * (height - transformed.height - clearance * 2 + 1));
+      // Grid coordinates; they can be negative or past the edge when overhanging.
+      const x = overhang
+        ? Math.floor(random() * (width + transformed.width)) - transformed.width
+        : clearance + Math.floor(random() * (width - transformed.width - clearance * 2 + 1));
+      const y = overhang
+        ? Math.floor(random() * (height + transformed.height)) - transformed.height
+        : clearance + Math.floor(random() * (height - transformed.height - clearance * 2 + 1));
+      const ex = x + pad;
+      const ey = y + pad;
       let clear = true;
       for (let oy = -clearance; oy < transformed.height + clearance && clear; oy++) {
         for (let ox = -clearance; ox < transformed.width + clearance; ox++) {
-          if (occupied[(y + oy) * width + x + ox]) {
+          if (occupied[(ey + oy) * fullWidth + ex + ox]) {
             clear = false;
             break;
           }
@@ -323,12 +358,18 @@
       }
       if (!clear) continue;
       transformed.cells.forEach(function (cell) {
-        const index = (y + cell.y) * width + x + cell.x;
-        target[index] = 1;
+        const index = (ey + cell.y) * fullWidth + ex + cell.x;
         occupied[index] = 1;
-        filled++;
+        full[index] = 1;
+        const vx = x + cell.x;
+        const vy = y + cell.y;
+        if (vx >= 0 && vy >= 0 && vx < width && vy < height) {
+          target[vy * width + vx] = 1;
+          filled++;
+        }
       });
     }
+    if (overhang) pendingWorld = { key: fullWidth + 'x' + fullHeight, data: full };
   }
 
   function seedAshAroundPattern(target, width, height, seed, loadedCells) {
@@ -393,15 +434,24 @@
       : viewportHeight;
     dpr = Math.min(2, window.devicePixelRatio || 1);
 
-    rows = Math.max(1, Math.min(settings.zoom, Math.floor(height * dpr)));
-    cols = Math.max(1, Math.round((width / height) * rows));
-    let proposedCellPx = Math.max(1, Math.floor((height * dpr) / rows));
-    // Rounding the column count can overshoot a narrow viewport by part of one cell.
-    proposedCellPx = Math.min(proposedCellPx, Math.max(1, Math.floor((width * dpr) / cols)));
-    cellPx = proposedCellPx;
-
-    const pixelWidth = cols * cellPx;
-    const pixelHeight = rows * cellPx;
+    let pixelWidth;
+    let pixelHeight;
+    if (smoothView) {
+      rows = Math.max(1, settings.zoom);
+      cols = Math.max(1, Math.round((width / height) * rows));
+      pixelWidth = Math.max(1, Math.floor(width * dpr));
+      pixelHeight = Math.max(1, Math.floor(height * dpr));
+      cellPx = pixelHeight / smoothView.rows;
+    } else {
+      rows = Math.max(1, Math.min(settings.zoom, Math.floor(height * dpr)));
+      cols = Math.max(1, Math.round((width / height) * rows));
+      let proposedCellPx = Math.max(1, Math.floor((height * dpr) / rows));
+      // Rounding the column count can overshoot a narrow viewport by part of one cell.
+      proposedCellPx = Math.min(proposedCellPx, Math.max(1, Math.floor((width * dpr) / cols)));
+      cellPx = proposedCellPx;
+      pixelWidth = cols * cellPx;
+      pixelHeight = rows * cellPx;
+    }
     canvas.width = pixelWidth;
     canvas.height = pixelHeight;
     canvas.style.width = (pixelWidth / dpr) + 'px';
@@ -464,18 +514,36 @@
   let world = new Uint8Array(0);
   let worldNext = new Uint8Array(0);
   let worldKey = '';
+  // Full margin-sized ash (see seedAsh), used as the initial world when the margin world is created.
+  let pendingWorld = null;
   // Top-left of the visible area in world coordinates.
   let viewLeft = 0;
   let viewTop = 0;
   // The pattern and top-left position of the starting box while it can still be moved (before the first step).
   let startPlacement = null;
   // Row count ramp for patterns that grow the visible rows over time (see startPatterns).
+  let liveSpan = { x: 0, y: 0 };
   let rowRamp = null;
 
   function resetWorld() {
     worldKey = '';
     startPlacement = null;
     rowRamp = null;
+    if (smoothView) {
+      smoothView = null;
+      setCanvasSize();
+    }
+  }
+
+  // Pixels per cell and the grid position of the canvas's top-left corner.
+  function viewMetrics() {
+    if (!smoothView) return { scale: cellPx, left: 0, top: 0 };
+    const scale = canvas.height / smoothView.rows;
+    return {
+      scale: scale,
+      left: cols / 2 - canvas.width / scale / 2,
+      top: rows / 2 - smoothView.rows / 2
+    };
   }
 
   function stepExtendedSimulation() {
@@ -483,19 +551,51 @@
     const worldRows = rows + edgeMargin * 2;
     const key = worldCols + 'x' + worldRows;
     if (worldKey !== key) {
-      world = new Uint8Array(worldCols * worldRows);
+      const seeded = pendingWorld && pendingWorld.key === key ? pendingWorld.data : null;
+      world = seeded || new Uint8Array(worldCols * worldRows);
+      pendingWorld = null;
       worldNext = new Uint8Array(worldCols * worldRows);
       worldKey = key;
       viewLeft = edgeMargin;
       viewTop = edgeMargin;
     }
     for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        world[(viewTop + y) * worldCols + viewLeft + x] = cells[y * cols + x];
+      world.set(cells.subarray(y * cols, (y + 1) * cols), (viewTop + y) * worldCols + viewLeft);
+    }
+    // Only the live bounding box (grown by the neighbourhood radius) can change, which keeps early steps cheap.
+    let minX = worldCols;
+    let maxX = -1;
+    let minY = worldRows;
+    let maxY = -1;
+    for (let y = 0; y < worldRows; y++) {
+      const base = y * worldCols;
+      for (let x = 0; x < worldCols; x++) {
+        if (!world[base + x]) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        maxY = y;
       }
     }
-    for (let y = 0; y < worldRows; y++) {
-      for (let x = 0; x < worldCols; x++) {
+    liveSpan.x = maxX >= 0 ? maxX - minX + 1 : 0;
+    liveSpan.y = maxY >= 0 ? maxY - minY + 1 : 0;
+    let reach = 1;
+    for (let i = 0; i < maskOffsets.length; i++) {
+      reach = Math.max(reach, Math.abs(maskOffsets[i].x), Math.abs(maskOffsets[i].y));
+    }
+    let startX = 0;
+    let endX = worldCols - 1;
+    let startY = 0;
+    let endY = worldRows - 1;
+    if (!birthRule[0]) {
+      startX = Math.max(0, minX - reach);
+      endX = Math.min(worldCols - 1, maxX + reach);
+      startY = Math.max(0, minY - reach);
+      endY = Math.min(worldRows - 1, maxY + reach);
+    }
+    worldNext.fill(0);
+    for (let y = startY; y <= endY; y++) {
+      for (let x = startX; x <= endX; x++) {
         let total = 0;
         for (let i = 0; i < maskOffsets.length; i++) {
           const nx = x + maskOffsets[i].x;
@@ -510,56 +610,39 @@
     world = worldNext;
     worldNext = previous;
     for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        cells[y * cols + x] = world[(viewTop + y) * worldCols + viewLeft + x];
-      }
+      const base = (viewTop + y) * worldCols + viewLeft;
+      cells.set(world.subarray(base, base + cols), y * cols);
     }
   }
 
-  // Changes the visible row count while keeping the extended world. The old world is shifted so its
-  // centre stays at the centre of the new view, and the view cells are rebuilt from the world.
-  function resizeExtendedView(count) {
-    const oldCols = cols;
-    const oldRows = rows;
-    const oldWorld = world;
-    const oldWorldCols = oldCols + edgeMargin * 2;
-    const oldWorldRows = oldRows + edgeMargin * 2;
-    setVisibleRows(count);
-    const worldCols = cols + edgeMargin * 2;
-    const worldRows = rows + edgeMargin * 2;
-    const shiftX = Math.floor((cols - oldCols) / 2);
-    const shiftY = Math.floor((rows - oldRows) / 2);
-    const newWorld = new Uint8Array(worldCols * worldRows);
-    for (let y = 0; y < oldWorldRows; y++) {
-      const ny = y + shiftY;
-      if (ny < 0 || ny >= worldRows) continue;
-      for (let x = 0; x < oldWorldCols; x++) {
-        const nx = x + shiftX;
-        if (nx < 0 || nx >= worldCols) continue;
-        newWorld[ny * worldCols + nx] = oldWorld[y * oldWorldCols + x];
-      }
-    }
-    world = newWorld;
-    worldNext = new Uint8Array(worldCols * worldRows);
-    worldKey = worldCols + 'x' + worldRows;
-    viewLeft = edgeMargin;
-    viewTop = edgeMargin;
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        cells[y * cols + x] = world[(viewTop + y) * worldCols + viewLeft + x];
-      }
-    }
+  // Smooth zoom: the view size follows the live pattern's bounding box with a critically damped spring every frame.
+  // The spring turns the per-generation target jumps into continuous motion. The size target never shrinks
+  // and stops at targetRows. The view stays centered on the grid.
+  function applyRowRamp(elapsed) {
+    const pattern = rowRamp.pattern;
+    const aspect = canvas.width / canvas.height;
+    const needed = Math.max(liveSpan.y, liveSpan.x / aspect) / 0.85;
+    const genNow = rowRamp.step + accumulator / (1000 / currentTicksPerSecond());
+    const floorRows = rowRamp.startRows * Math.exp(0.016 * Math.min(genNow, 100));
+    rowRamp.target = clamp(Math.max(rowRamp.target, needed, floorRows), rowRamp.startRows, pattern.targetRows);
+    const stiffness = 40;
+    const damping = 2 * Math.sqrt(stiffness);
+    const dt = Math.min(elapsed, 50) / 1000;
+    const vel = smoothView.vel;
+    vel.rows += (stiffness * (rowRamp.target - smoothView.rows) - damping * vel.rows) * dt;
+    smoothView.rows = clamp(smoothView.rows + vel.rows * dt, rowRamp.startRows, pattern.rows);
   }
 
-  // Moves the visible rows one step along the ramp, from startRows at the first step to rows at rampGenerations.
-  function advanceRowRamp() {
+  // Steps per second grows geometrically over the ramp, so the early generations play slowly.
+  function currentTicksPerSecond() {
+    if (!rowRamp) return settings.ticksPerSecond;
     const pattern = rowRamp.pattern;
     const progress = Math.min(rowRamp.step / pattern.rampGenerations, 1);
+    return pattern.startTps * Math.pow(pattern.endTps / pattern.startTps, progress);
+  }
+
+  function advanceRowRamp() {
     rowRamp.step++;
-    const target = Math.round(pattern.startRows + (pattern.rows - pattern.startRows) * progress);
-    if (target === rowRamp.lastRows || worldKey === '') return;
-    resizeExtendedView(target);
-    rowRamp.lastRows = target;
   }
 
   function stepSimulation() {
@@ -600,11 +683,18 @@
     context.fillStyle = palette.background;
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.fillStyle = palette.cell;
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const index = y * cols + x;
-        if (!cells[index]) continue;
-        context.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
+    const view = viewMetrics();
+    const firstX = Math.max(0, Math.floor(view.left));
+    const lastX = Math.min(cols, Math.ceil(view.left + canvas.width / view.scale));
+    const firstY = Math.max(0, Math.floor(view.top));
+    const lastY = Math.min(rows, Math.ceil(view.top + canvas.height / view.scale));
+    for (let y = firstY; y < lastY; y++) {
+      const top = Math.floor((y - view.top) * view.scale);
+      const height = Math.ceil((y + 1 - view.top) * view.scale) - top;
+      for (let x = firstX; x < lastX; x++) {
+        if (!cells[y * cols + x]) continue;
+        const left = Math.floor((x - view.left) * view.scale);
+        context.fillRect(left, top, Math.ceil((x + 1 - view.left) * view.scale) - left, height);
       }
     }
     context.globalAlpha = 1;
@@ -643,6 +733,8 @@
       'varying vec2 v_uv;',
       'uniform sampler2D u_state;',
       'uniform vec2 u_grid;',
+      'uniform vec2 u_viewOrigin;',
+      'uniform vec2 u_viewSpan;',
       'uniform float u_wrap;',
       'uniform float u_radius;',
       'uniform float u_threshold;',
@@ -659,7 +751,7 @@
       '  return texture2D(u_state, (point + 0.5) / u_grid).r;',
       '}',
       'void main() {',
-      '  vec2 position = v_uv * u_grid;',
+      '  vec2 position = u_viewOrigin + v_uv * u_viewSpan;',
       '  vec2 home = floor(position);',
       '  float field = 0.0;',
       '  for (int y = -2; y <= 2; y++) {',
@@ -710,15 +802,17 @@
         offscreen.height = height;
         gl.viewport(0, 0, width, height);
       },
-      render: function (pixels) {
+      render: function (pixels, view) {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cols, rows, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, pixels);
         gl.uniform2f(gl.getUniformLocation(program, 'u_grid'), cols, rows);
+        gl.uniform2f(gl.getUniformLocation(program, 'u_viewOrigin'), view.left, view.top);
+        gl.uniform2f(gl.getUniformLocation(program, 'u_viewSpan'), canvas.width / view.scale, canvas.height / view.scale);
         gl.uniform1f(gl.getUniformLocation(program, 'u_wrap'), settings.wrap === 'wrap' ? 1 : 0);
         gl.uniform1f(gl.getUniformLocation(program, 'u_radius'), settings.blobRadius);
         gl.uniform1f(gl.getUniformLocation(program, 'u_threshold'), settings.blobThreshold);
         gl.uniform1f(gl.getUniformLocation(program, 'u_softness'), settings.blobSoftness);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_cellPx'), cellPx);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_cellPx'), view.scale);
         const palette = colors();
         gl.uniform3fv(gl.getUniformLocation(program, 'u_background'), colorVector(palette.background));
         gl.uniform3fv(gl.getUniformLocation(program, 'u_cellColor'), colorVector(palette.cell));
@@ -737,9 +831,9 @@
     ];
   }
 
-  function sampleField(x, y) {
-    const gridX = x / cellPx;
-    const gridY = y / cellPx;
+  function sampleField(x, y, view) {
+    const gridX = view.left + x / view.scale;
+    const gridY = view.top + y / view.scale;
     const homeX = Math.floor(gridX);
     const homeY = Math.floor(gridY);
     let field = 0;
@@ -878,13 +972,14 @@
     context.globalAlpha = 1;
     context.fillStyle = palette.background;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const step = Math.max(1, Math.floor(cellPx / 3));
+    const view = viewMetrics();
+    const step = Math.max(1, Math.floor(view.scale / 3));
     const sampleCols = Math.ceil(canvas.width / step) + 1;
     const sampleRows = Math.ceil(canvas.height / step) + 1;
     const field = new Float32Array(sampleCols * sampleRows);
     for (let y = 0; y < sampleRows; y++) {
       for (let x = 0; x < sampleCols; x++) {
-        field[y * sampleCols + x] = sampleField(x * step, y * step);
+        field[y * sampleCols + x] = sampleField(x * step, y * step, view);
       }
     }
     drawContours(field, sampleCols, sampleRows, step, palette);
@@ -896,9 +991,9 @@
       return;
     }
     if (webgl) {
-      const pixels = new Uint8Array(cells.length);
-      for (let i = 0; i < cells.length; i++) pixels[i] = cells[i] ? 255 : 0;
-      webgl.render(pixels);
+      if (pixelBuffer.length !== cells.length) pixelBuffer = new Uint8Array(cells.length);
+      for (let i = 0; i < cells.length; i++) pixelBuffer[i] = cells[i] ? 255 : 0;
+      webgl.render(pixelBuffer, viewMetrics());
       return;
     }
     renderBlobFallback();
@@ -914,7 +1009,7 @@
     lastFrameTime = time;
     if (!paused) {
       accumulator += elapsed;
-      const interval = 1000 / settings.ticksPerSecond;
+      const interval = 1000 / currentTicksPerSecond();
       let steps = 0;
       while (accumulator >= interval && steps < 5) {
         stepSimulation();
@@ -922,6 +1017,7 @@
         steps++;
       }
       if (steps === 5) accumulator = 0;
+      if (smoothView && rowRamp) applyRowRamp(elapsed);
     }
     render();
     frameId = window.requestAnimationFrame(animationFrame);
@@ -968,9 +1064,10 @@
     }
     if (!pointerDown) return;
     const rect = canvas.getBoundingClientRect();
+    const view = viewMetrics();
     const point = {
-      x: ((event.clientX - rect.left) / rect.width) * cols,
-      y: ((event.clientY - rect.top) / rect.height) * rows,
+      x: view.left + ((event.clientX - rect.left) / rect.width) * (canvas.width / view.scale),
+      y: view.top + ((event.clientY - rect.top) / rect.height) * (canvas.height / view.scale),
     };
     if (point.x < 0 || point.x > cols || point.y < 0 || point.y > rows) {
       lastPointer = null;
@@ -1364,8 +1461,9 @@
 
   // Live cells relative to each pattern's starting bounding box (width x height).
   // Diehard's largest bounding box in any single generation is 14 x 14 (generation 92), which sets its rows.
-  // Multum in parvo has no largest box (it keeps expanding), so it starts at 5 rows and zooms out each step
-  // until it reaches half of its 1905-row box at generation 3933.
+  // Multum in parvo has no largest box (it keeps expanding), so its view starts at 16 rows and follows the live
+  // pattern up to targetRows (a balanced composition, not the full lifetime extent). rows caps the grid size,
+  // which is half of its 1905-row box at generation 3933.
   const startPatterns = {
     diehard: {
       label: 'Diehard',
@@ -1379,9 +1477,12 @@
       cells: [[3, 0], [4, 0], [5, 0], [2, 1], [5, 1], [1, 2], [0, 3]],
       width: 6,
       height: 4,
-      startRows: 5,
+      startRows: 16,
       rows: 953,
-      rampGenerations: 3933
+      rampGenerations: 400,
+      targetRows: 40,
+      startTps: 3,
+      endTps: 80
     }
   };
   // Clears the grid and draws the starting pattern at startPlacement, kept inside the grid.
@@ -1401,10 +1502,16 @@
 
   function loadStartPattern(key) {
     const pattern = startPatterns[key];
-    setVisibleRows(pattern.startRows || pattern.rows);
     if (setRules('B3/S23')) syncHash();
     resetWorld();
-    rowRamp = pattern.rampGenerations ? { pattern: pattern, step: 0, lastRows: pattern.startRows } : null;
+    if (pattern.rampGenerations) {
+      // The grid stays at its final size and only the float view zooms out, so cells never shift.
+      rowRamp = { pattern: pattern, step: 0, startRows: pattern.startRows, target: pattern.startRows };
+      liveSpan = { x: 0, y: 0 };
+      smoothView = { rows: pattern.startRows, vel: { rows: 0 } };
+      if (settings.zoom === pattern.rows) setCanvasSize();
+    }
+    setVisibleRows(pattern.rows);
     updateSettings('wrap', 'extend');
     document.getElementById('wrap').value = 'extend';
     startPlacement = {
@@ -1674,14 +1781,6 @@
     });
   }
 
-  function waitForPaint() {
-    return new Promise(function (resolve) {
-      window.requestAnimationFrame(function () {
-        window.requestAnimationFrame(resolve);
-      });
-    });
-  }
-
   async function exportVideo() {
     if (!canvas.captureStream || typeof window.MediaRecorder === 'undefined') {
       setStatus('Video export requires a browser with canvas recording support.');
@@ -1690,17 +1789,12 @@
 
     const fpsInput = document.getElementById('exportFps');
     const durationInput = document.getElementById('exportDuration');
-    const stepsInput = document.getElementById('exportSteps');
     const fps = Math.min(60, Math.max(1, Number(fpsInput.value) || 30));
     const duration = Math.min(3600, Math.max(1, Number(durationInput.value) || 10));
-    const generationsPerFrame = Math.min(100, Math.max(1, Number(stepsInput.value) || 1));
-    const totalFrames = Math.ceil(fps * duration);
     const button = document.getElementById('export-video');
-    const wasPaused = paused;
-    const savedCells = cells.slice();
-    const savedNextCells = nextCells.slice();
 
-    const stream = canvas.captureStream(0);
+    // Records the canvas as it is rendered live, so the video matches what is on screen.
+    const stream = canvas.captureStream(fps);
     const mimeTypes = [
       'video/mp4;codecs=avc1',
       'video/mp4',
@@ -1724,7 +1818,7 @@
     const chunks = [];
     const recorder = new window.MediaRecorder(stream, {
       mimeType: mimeType,
-      videoBitsPerSecond: 100_000_000,
+      videoBitsPerSecond: 20_000_000,
     });
     recorder.addEventListener('dataavailable', function (event) {
       if (event.data.size) chunks.push(event.data);
@@ -1734,22 +1828,15 @@
       recorder.addEventListener('stop', resolve, { once: true });
     });
 
-    paused = true;
     button.disabled = true;
     recorder.start(1000);
-    const exportStart = performance.now();
+    const endTime = performance.now() + duration * 1000;
 
     try {
-      for (let frame = 0; frame < totalFrames; frame++) {
-        for (let step = 0; step < generationsPerFrame; step++) stepSimulation();
-        render();
-        await waitForPaint();
-        const videoTrack = stream.getVideoTracks()[0];
-        if (videoTrack && typeof videoTrack.requestFrame === 'function') videoTrack.requestFrame();
-        setStatus('Exporting video: ' + (frame + 1) + ' / ' + totalFrames);
-        // MediaRecorder timestamps frames by wall clock, so schedule against a fixed deadline
-        // instead of adding a fixed delay after the per-frame work.
-        await waitForVideoFrame(exportStart + (frame + 1) * (1000 / fps) - performance.now());
+      while (performance.now() < endTime) {
+        const remaining = Math.ceil((endTime - performance.now()) / 1000);
+        setStatus('Recording video: ' + remaining + ' s left');
+        await waitForVideoFrame(Math.min(1000, endTime - performance.now()));
       }
       recorder.stop();
       await stopped;
@@ -1770,11 +1857,7 @@
       setStatus('Could not export the video.');
     } finally {
       stream.getTracks().forEach(function (track) { track.stop(); });
-      cells = savedCells;
-      nextCells = savedNextCells;
-      paused = wasPaused;
       button.disabled = false;
-      render();
     }
   }
 
@@ -1882,6 +1965,10 @@
     document.getElementById('ashDensity').addEventListener('change', function () {
       rebuildScene();
     });
+    document.getElementById('fill').addEventListener('change', function (event) {
+      updateSettings('fill', event.target.value);
+      rebuildScene();
+    });
     document.getElementById('rule').addEventListener('change', function (event) {
       if (setRules(event.target.value)) syncHash();
       else event.target.value = settings.rule;
@@ -1983,6 +2070,13 @@
       event.preventDefault();
       if (event.shiftKey) {
         if (move[0] !== 0) return;
+        if (rowRamp) {
+          const rowsNow = clamp(rowRamp.startRows + (move[1] < 0 ? 1 : -1), 4, rowRamp.pattern.rows);
+          rowRamp.startRows = rowsNow;
+          smoothView.rows = rowsNow;
+          render();
+          return;
+        }
         setVisibleRows(clamp(settings.zoom + (move[1] < 0 ? 1 : -1), 4, 1000));
         placeStartPattern();
         return;
