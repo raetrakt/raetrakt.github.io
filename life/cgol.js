@@ -23,12 +23,12 @@
   }
 
   const settings = {
-    zoom: readNumber('zoom', 36, 4, 200),
+    zoom: readNumber('zoom', 36, 4, 1000),
     frameMode: readChoice('frameMode', 'fullscreen', ['fullscreen', 'preview']),
     frameWidth: readNumber('frameWidth', 600, 200, 1600),
     frameHeight: readNumber('frameHeight', 150, 80, 1000),
     fitMode: readChoice('fitMode', 'contain', ['contain', 'adopt-aspect']),
-    wrap: readBoolean('wrap', true),
+    wrap: readEdges('wrap', 'wrap'),
     seed: readString('seed', 'genesis'),
     ashDensity: readNumber('ashDensity', 0.06, 0.005, 0.12),
     loadedPatternAsh: readBoolean('loadedPatternAsh', false),
@@ -129,6 +129,14 @@
     return fallback;
   }
 
+  // Accepts the legacy boolean values from saved defaults and old links alongside the string choices.
+  function readEdges(key, fallback) {
+    const value = readValue(key, fallback);
+    if (value === true || value === '1' || value === 'true') return 'wrap';
+    if (value === false || value === '0' || value === 'false') return 'dead';
+    return typeof value === 'string' && ['wrap', 'dead', 'extend'].indexOf(value) !== -1 ? value : fallback;
+  }
+
   function readValue(key, fallback) {
     if (hash.has(key)) return hash.get(key);
     return Object.prototype.hasOwnProperty.call(savedDefaults, key) ? savedDefaults[key] : fallback;
@@ -197,8 +205,7 @@
     const params = new URLSearchParams();
     Object.keys(settings).forEach(function (key) {
       let value = settings[key];
-      if (key === 'wrap') value = value ? 'wrap' : 'dead';
-      else if (key === 'invert') value = value ? '1' : '0';
+      if (key === 'invert') value = value ? '1' : '0';
       params.set(key, String(value));
     });
     window.history.replaceState(null, '', window.location.pathname + window.location.search + '#' + params.toString());
@@ -209,7 +216,6 @@
       const input = document.getElementById(key);
       if (!input) return;
       if (input.type === 'checkbox') input.checked = settings[key];
-      else if (key === 'wrap') input.value = settings.wrap ? 'wrap' : 'dead';
       else input.value = String(settings[key]);
     });
     document.querySelectorAll('.cgol-neighborhood input').forEach(function (input, index) {
@@ -429,6 +435,7 @@
   }
 
   function rebuildScene() {
+    resetWorld();
     cells = new Uint8Array(cols * rows);
     nextCells = new Uint8Array(cols * rows);
     seedAsh(cells, cols, rows, settings.seed + ':' + cols + 'x' + rows);
@@ -440,7 +447,7 @@
     for (let i = 0; i < maskOffsets.length; i++) {
       let nx = x + maskOffsets[i].x;
       let ny = y + maskOffsets[i].y;
-      if (settings.wrap) {
+      if (settings.wrap === 'wrap') {
         nx = (nx + cols) % cols;
         ny = (ny + rows) % rows;
       } else if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) {
@@ -451,7 +458,118 @@
     return total;
   }
 
+  // Hidden band of cells past each visible edge. It keeps evolving between ticks, so patterns that
+  // leave the view can return, and it is dead beyond the band.
+  const edgeMargin = 200;
+  let world = new Uint8Array(0);
+  let worldNext = new Uint8Array(0);
+  let worldKey = '';
+  // Top-left of the visible area in world coordinates.
+  let viewLeft = 0;
+  let viewTop = 0;
+  // The pattern and top-left position of the starting box while it can still be moved (before the first step).
+  let startPlacement = null;
+  // Row count ramp for patterns that grow the visible rows over time (see startPatterns).
+  let rowRamp = null;
+
+  function resetWorld() {
+    worldKey = '';
+    startPlacement = null;
+    rowRamp = null;
+  }
+
+  function stepExtendedSimulation() {
+    const worldCols = cols + edgeMargin * 2;
+    const worldRows = rows + edgeMargin * 2;
+    const key = worldCols + 'x' + worldRows;
+    if (worldKey !== key) {
+      world = new Uint8Array(worldCols * worldRows);
+      worldNext = new Uint8Array(worldCols * worldRows);
+      worldKey = key;
+      viewLeft = edgeMargin;
+      viewTop = edgeMargin;
+    }
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        world[(viewTop + y) * worldCols + viewLeft + x] = cells[y * cols + x];
+      }
+    }
+    for (let y = 0; y < worldRows; y++) {
+      for (let x = 0; x < worldCols; x++) {
+        let total = 0;
+        for (let i = 0; i < maskOffsets.length; i++) {
+          const nx = x + maskOffsets[i].x;
+          const ny = y + maskOffsets[i].y;
+          if (nx >= 0 && nx < worldCols && ny >= 0 && ny < worldRows) total += world[ny * worldCols + nx];
+        }
+        const index = y * worldCols + x;
+        worldNext[index] = world[index] ? survivalRule[total] : birthRule[total];
+      }
+    }
+    const previous = world;
+    world = worldNext;
+    worldNext = previous;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        cells[y * cols + x] = world[(viewTop + y) * worldCols + viewLeft + x];
+      }
+    }
+  }
+
+  // Changes the visible row count while keeping the extended world. The old world is shifted so its
+  // centre stays at the centre of the new view, and the view cells are rebuilt from the world.
+  function resizeExtendedView(count) {
+    const oldCols = cols;
+    const oldRows = rows;
+    const oldWorld = world;
+    const oldWorldCols = oldCols + edgeMargin * 2;
+    const oldWorldRows = oldRows + edgeMargin * 2;
+    setVisibleRows(count);
+    const worldCols = cols + edgeMargin * 2;
+    const worldRows = rows + edgeMargin * 2;
+    const shiftX = Math.floor((cols - oldCols) / 2);
+    const shiftY = Math.floor((rows - oldRows) / 2);
+    const newWorld = new Uint8Array(worldCols * worldRows);
+    for (let y = 0; y < oldWorldRows; y++) {
+      const ny = y + shiftY;
+      if (ny < 0 || ny >= worldRows) continue;
+      for (let x = 0; x < oldWorldCols; x++) {
+        const nx = x + shiftX;
+        if (nx < 0 || nx >= worldCols) continue;
+        newWorld[ny * worldCols + nx] = oldWorld[y * oldWorldCols + x];
+      }
+    }
+    world = newWorld;
+    worldNext = new Uint8Array(worldCols * worldRows);
+    worldKey = worldCols + 'x' + worldRows;
+    viewLeft = edgeMargin;
+    viewTop = edgeMargin;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        cells[y * cols + x] = world[(viewTop + y) * worldCols + viewLeft + x];
+      }
+    }
+  }
+
+  // Moves the visible rows one step along the ramp, from startRows at the first step to rows at rampGenerations.
+  function advanceRowRamp() {
+    const pattern = rowRamp.pattern;
+    const progress = Math.min(rowRamp.step / pattern.rampGenerations, 1);
+    rowRamp.step++;
+    const target = Math.round(pattern.startRows + (pattern.rows - pattern.startRows) * progress);
+    if (target === rowRamp.lastRows || worldKey === '') return;
+    resizeExtendedView(target);
+    rowRamp.lastRows = target;
+  }
+
   function stepSimulation() {
+    startPlacement = null;
+    if (settings.wrap === 'extend') {
+      if (rowRamp) advanceRowRamp();
+      stepExtendedSimulation();
+      return;
+    }
+    worldKey = '';
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
         const index = y * cols + x;
@@ -596,7 +714,7 @@
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, cols, rows, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, pixels);
         gl.uniform2f(gl.getUniformLocation(program, 'u_grid'), cols, rows);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_wrap'), settings.wrap ? 1 : 0);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_wrap'), settings.wrap === 'wrap' ? 1 : 0);
         gl.uniform1f(gl.getUniformLocation(program, 'u_radius'), settings.blobRadius);
         gl.uniform1f(gl.getUniformLocation(program, 'u_threshold'), settings.blobThreshold);
         gl.uniform1f(gl.getUniformLocation(program, 'u_softness'), settings.blobSoftness);
@@ -630,7 +748,7 @@
       for (let ox = -2; ox <= 2; ox++) {
         let sourceX = homeX + ox;
         let sourceY = homeY + oy;
-        if (settings.wrap) {
+        if (settings.wrap === 'wrap') {
           sourceX = (sourceX + cols) % cols;
           sourceY = (sourceY + rows) % rows;
         } else if (sourceX < 0 || sourceX >= cols || sourceY < 0 || sourceY >= rows) {
@@ -826,7 +944,7 @@
         if (!inside || Math.random() > settings.brushDensity) continue;
         let cellX = x + ox;
         let cellY = y + oy;
-        if (settings.wrap) {
+        if (settings.wrap === 'wrap') {
           cellX = (cellX + cols) % cols;
           cellY = (cellY + rows) % rows;
         } else if (cellX < 0 || cellX >= cols || cellY < 0 || cellY >= rows) {
@@ -891,6 +1009,7 @@
   }
 
   function clearScene() {
+    resetWorld();
     cells.fill(0);
     nextCells.fill(0);
     render();
@@ -998,6 +1117,7 @@
     const patternHeight = 1 + Math.max.apply(null, parsed.pattern.map(function (cell) { return cell.y; }));
     const clipped = patternWidth > cols || patternHeight > rows;
 
+    resetWorld();
     cells.fill(0);
     nextCells.fill(0);
     const offsetX = Math.floor((cols - patternWidth) / 2);
@@ -1215,20 +1335,24 @@
   }
   // kok-scene:end
 
+  function setVisibleRows(count) {
+    if (settings.zoom === count) return;
+    const zoomInput = document.getElementById('zoom');
+    const zoomNumber = document.getElementById('zoom-number');
+    updateSettings('zoom', count);
+    if (zoomInput) {
+      zoomInput.value = String(count);
+      updateOutput(zoomInput);
+    }
+    if (zoomNumber) zoomNumber.value = String(count);
+    setCanvasSize();
+  }
+
   function loadKokWithAchimCorners() {
     // The scene is sized to fill a 48 x 27 (16:9) grid edge to edge, so switch the zoom to match.
-    if (settings.zoom !== kokSceneRows) {
-      const zoomInput = document.getElementById('zoom');
-      const zoomNumber = document.getElementById('zoom-number');
-      updateSettings('zoom', kokSceneRows);
-      if (zoomInput) {
-        zoomInput.value = String(kokSceneRows);
-        updateOutput(zoomInput);
-      }
-      if (zoomNumber) zoomNumber.value = String(kokSceneRows);
-      setCanvasSize();
-    }
+    setVisibleRows(kokSceneRows);
     if (setRules('B3/S23')) syncHash();
+    resetWorld();
     cells.fill(0);
     nextCells.fill(0);
     buildKokScene(cols, rows).cells.forEach(function (cell) {
@@ -1236,6 +1360,60 @@
     });
     render();
     setStatus('Loaded Kok\'s Galaxy with a mirrored 22P36 oscillator on each side.');
+  }
+
+  // Live cells relative to each pattern's starting bounding box (width x height).
+  // Diehard's largest bounding box in any single generation is 14 x 14 (generation 92), which sets its rows.
+  // Multum in parvo has no largest box (it keeps expanding), so it starts at 5 rows and zooms out each step
+  // until it reaches half of its 1905-row box at generation 3933.
+  const startPatterns = {
+    diehard: {
+      label: 'Diehard',
+      cells: [[6, 0], [0, 1], [1, 1], [1, 2], [5, 2], [6, 2], [7, 2]],
+      width: 8,
+      height: 3,
+      rows: 14
+    },
+    multum: {
+      label: 'Multum in parvo',
+      cells: [[3, 0], [4, 0], [5, 0], [2, 1], [5, 1], [1, 2], [0, 3]],
+      width: 6,
+      height: 4,
+      startRows: 5,
+      rows: 953,
+      rampGenerations: 3933
+    }
+  };
+  // Clears the grid and draws the starting pattern at startPlacement, kept inside the grid.
+  function placeStartPattern() {
+    const pattern = startPlacement.pattern;
+    startPlacement.x = clamp(startPlacement.x, 0, Math.max(0, cols - pattern.width));
+    startPlacement.y = clamp(startPlacement.y, 0, Math.max(0, rows - pattern.height));
+    cells.fill(0);
+    nextCells.fill(0);
+    pattern.cells.forEach(function (cell) {
+      const x = startPlacement.x + cell[0];
+      const y = startPlacement.y + cell[1];
+      if (x >= 0 && x < cols && y >= 0 && y < rows) cells[y * cols + x] = 1;
+    });
+    render();
+  }
+
+  function loadStartPattern(key) {
+    const pattern = startPatterns[key];
+    setVisibleRows(pattern.startRows || pattern.rows);
+    if (setRules('B3/S23')) syncHash();
+    resetWorld();
+    rowRamp = pattern.rampGenerations ? { pattern: pattern, step: 0, lastRows: pattern.startRows } : null;
+    updateSettings('wrap', 'extend');
+    document.getElementById('wrap').value = 'extend';
+    startPlacement = {
+      pattern: pattern,
+      x: Math.floor((cols - pattern.width) / 2),
+      y: Math.floor((rows - pattern.height) / 2)
+    };
+    placeStartPattern();
+    setStatus('Loaded ' + pattern.label + ' (B3/S23). Arrows move it and Shift+Up/Down change rows until the first step.');
   }
 
   function resetScene() {
@@ -1642,7 +1820,7 @@
 
     ['frameMode', 'fitMode', 'wrap', 'renderMode'].forEach(function (key) {
       document.getElementById(key).addEventListener('change', function (event) {
-        updateSettings(key, key === 'wrap' ? event.target.value === 'wrap' : event.target.value);
+        updateSettings(key, event.target.value);
         if (key === 'frameMode' || key === 'fitMode' || key === 'renderMode') updateFitMode();
         if (key === 'renderMode') canvas.classList.toggle('is-pixels', settings.renderMode === 'pixels');
       });
@@ -1735,6 +1913,8 @@
     document.getElementById('save-png').addEventListener('click', savePng);
     document.getElementById('export-video').addEventListener('click', exportVideo);
     document.getElementById('load-kok-corners').addEventListener('click', loadKokWithAchimCorners);
+    document.getElementById('load-diehard').addEventListener('click', function () { loadStartPattern('diehard'); });
+    document.getElementById('load-multum').addEventListener('click', function () { loadStartPattern('multum'); });
     const patternFile = document.getElementById('pattern-file');
     document.getElementById('load-pattern').addEventListener('click', function () {
       patternFile.click();
@@ -1791,6 +1971,25 @@
       const tagName = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
       if (tagName === 'input' || tagName === 'select' || tagName === 'textarea' || event.target.isContentEditable) return;
       togglePanel();
+    });
+
+    document.addEventListener('keydown', function (event) {
+      if (!startPlacement || event.altKey || event.ctrlKey || event.metaKey) return;
+      const tagName = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
+      if (tagName === 'input' || tagName === 'select' || tagName === 'textarea' || event.target.isContentEditable) return;
+      const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const move = moves[event.key];
+      if (!move) return;
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (move[0] !== 0) return;
+        setVisibleRows(clamp(settings.zoom + (move[1] < 0 ? 1 : -1), 4, 1000));
+        placeStartPattern();
+        return;
+      }
+      startPlacement.x += move[0];
+      startPlacement.y += move[1];
+      placeStartPattern();
     });
   }
 

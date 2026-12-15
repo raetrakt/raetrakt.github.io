@@ -25,8 +25,8 @@
           <legend>Display</legend>
           <label>
             <span>Visible rows</span>
-            <input id="zoom" type="range" min="4" max="200" step="1" value="36">
-            <input class="cgol-number" id="zoom-number" type="number" min="4" max="200" step="1" value="36" aria-label="Visible rows exact value">
+            <input id="zoom" type="range" min="4" max="1000" step="1" value="36">
+            <input class="cgol-number" id="zoom-number" type="number" min="4" max="1000" step="1" value="36" aria-label="Visible rows exact value">
           </label>
           <label class="cgol-wide-control">
             <span>Canvas frame</span>
@@ -55,6 +55,7 @@
             <select id="wrap">
               <option value="wrap">Wrap around</option>
               <option value="dead">Dead edges</option>
+              <option value="extend">200 cell margin</option>
             </select>
           </label>
         </fieldset>
@@ -186,6 +187,8 @@
           <button type="button" id="step">Single step</button>
           <button type="button" id="load-pattern">Load Golly pattern</button>
           <button type="button" id="load-kok-corners">Load Kok oscillator scene</button>
+          <button type="button" id="load-diehard">Load Diehard</button>
+          <button type="button" id="load-multum">Load Multum in parvo</button>
           <button type="button" id="reset-scene">Reset scene</button>
           <button type="button" id="reseed">Reseed</button>
           <button type="button" id="clear">Clear</button>
