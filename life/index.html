@@ -112,6 +112,36 @@
         </fieldset>
 
         <fieldset>
+          <legend>Multum timing</legend>
+          <label>
+            <span>Start rows</span>
+            <input class="cgol-number" id="rampStartRows" type="number" min="4" max="100" step="1" aria-label="Start rows">
+          </label>
+          <label>
+            <span>End rows</span>
+            <input class="cgol-number" id="rampEndRows" type="number" min="4" max="100" step="1" aria-label="End rows">
+          </label>
+          <label>
+            <span>Start ticks per second</span>
+            <input class="cgol-number" id="rampStartTps" type="number" min="0.1" max="240" step="0.1" aria-label="Start ticks per second">
+          </label>
+          <label>
+            <span>End ticks per second</span>
+            <input class="cgol-number" id="rampEndTps" type="number" min="0.1" max="240" step="0.1" aria-label="End ticks per second">
+          </label>
+          <label>
+            <span>Zoom duration (seconds)</span>
+            <input class="cgol-number" id="zoomSeconds" type="number" min="0.5" step="0.5" value="20" aria-label="Zoom duration in seconds">
+          </label>
+          <div id="zoomEase"></div>
+          <label>
+            <span>Speed duration (seconds)</span>
+            <input class="cgol-number" id="speedSeconds" type="number" min="0.5" step="0.5" value="40" aria-label="Speed duration in seconds">
+          </label>
+          <div id="speedEase"></div>
+        </fieldset>
+
+        <fieldset>
           <legend>Brush</legend>
           <label>
             <span>Radius (cells)</span>

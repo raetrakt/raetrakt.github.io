@@ -522,7 +522,6 @@
   // The pattern and top-left position of the starting box while it can still be moved (before the first step).
   let startPlacement = null;
   // Row count ramp for patterns that grow the visible rows over time (see startPatterns).
-  let liveSpan = { x: 0, y: 0 };
   let rowRamp = null;
 
   function resetWorld() {
@@ -577,8 +576,6 @@
         maxY = y;
       }
     }
-    liveSpan.x = maxX >= 0 ? maxX - minX + 1 : 0;
-    liveSpan.y = maxY >= 0 ? maxY - minY + 1 : 0;
     let reach = 1;
     for (let i = 0; i < maskOffsets.length; i++) {
       reach = Math.max(reach, Math.abs(maskOffsets[i].x), Math.abs(maskOffsets[i].y));
@@ -615,40 +612,56 @@
     }
   }
 
-  // Smooth zoom: the view size follows the live pattern's bounding box with a critically damped spring every frame.
-  // The spring turns the per-generation target jumps into continuous motion. The size target never shrinks
-  // and stops at targetRows. The view stays centered on the grid.
-  function applyRowRamp(elapsed) {
-    const pattern = rowRamp.pattern;
-    const aspect = canvas.width / canvas.height;
-    const needed = Math.max(liveSpan.y, liveSpan.x / aspect) / 0.85;
-    const genNow = rowRamp.step + accumulator / (1000 / currentTicksPerSecond());
-    const floorRows = rowRamp.startRows * Math.exp(0.016 * Math.min(genNow, 100));
-    rowRamp.target = clamp(Math.max(rowRamp.target, needed, floorRows), rowRamp.startRows, pattern.targetRows);
-    const stiffness = 40;
-    const damping = 2 * Math.sqrt(stiffness);
-    const dt = Math.min(elapsed, 50) / 1000;
-    const vel = smoothView.vel;
-    vel.rows += (stiffness * (rowRamp.target - smoothView.rows) - damping * vel.rows) * dt;
-    smoothView.rows = clamp(smoothView.rows + vel.rows * dt, rowRamp.startRows, pattern.rows);
+  // Easing curves for the Multum ramp. Each is a cubic-bezier from (0,0) to (1,1), edited with the handles in the
+  // settings panel. seconds is how long that curve takes to run.
+  const rampCurves = {
+    zoom: { x1: 0.42, y1: 0, x2: 0.58, y2: 1, seconds: 20 },
+    speed: { x1: 0, y1: 0, x2: 1, y2: 1, seconds: 40 }
+  };
+
+  function bezierAxis(p1, p2, t) {
+    const u = 1 - t;
+    return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t;
   }
 
-  // Steps per second grows geometrically over the ramp, so the early generations play slowly.
+  // Eased value for a linear progress x in [0, 1]: solves the bezier's x for t by bisection, then reads its y.
+  function bezierEase(curve, x) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 40; i++) {
+      const t = (lo + hi) / 2;
+      if (bezierAxis(curve.x1, curve.x2, t) < x) lo = t;
+      else hi = t;
+    }
+    return bezierAxis(curve.y1, curve.y2, (lo + hi) / 2);
+  }
+
+  function rampEase(curve) {
+    return bezierEase(curve, Math.min(rowRamp.time / (curve.seconds * 1000), 1));
+  }
+
+  // Smooth zoom: the view rows follow the zoom curve from startRows to targetRows. Time-based, so it starts right
+  // away, and it holds when paused.
+  function applyRowRamp(elapsed) {
+    const pattern = rowRamp.pattern;
+    rowRamp.time += elapsed;
+    const eased = rampEase(rampCurves.zoom);
+    // Easing handles can overshoot, so keep the view within the grid.
+    smoothView.rows = clamp(pattern.startRows + (pattern.targetRows - pattern.startRows) * eased, 4, pattern.rows);
+  }
+
+  // Steps per second moves geometrically from startTps to endTps along the speed curve.
   function currentTicksPerSecond() {
     if (!rowRamp) return settings.ticksPerSecond;
     const pattern = rowRamp.pattern;
-    const progress = Math.min(rowRamp.step / pattern.rampGenerations, 1);
-    return pattern.startTps * Math.pow(pattern.endTps / pattern.startTps, progress);
-  }
-
-  function advanceRowRamp() {
-    rowRamp.step++;
+    return clamp(pattern.startTps * Math.pow(pattern.endTps / pattern.startTps, rampEase(rampCurves.speed)), 0.1, 240);
   }
 
   function stepSimulation() {
     startPlacement = null;
     if (settings.wrap === 'extend') {
-      if (rowRamp) advanceRowRamp();
       stepExtendedSimulation();
       return;
     }
@@ -1477,11 +1490,11 @@
       cells: [[3, 0], [4, 0], [5, 0], [2, 1], [5, 1], [1, 2], [0, 3]],
       width: 6,
       height: 4,
-      startRows: 16,
-      rows: 953,
-      rampGenerations: 400,
+      startRows: 7,
+      rows: 100,
+      rampCurves: true,
       targetRows: 40,
-      startTps: 3,
+      startTps: 1,
       endTps: 80
     }
   };
@@ -1504,11 +1517,10 @@
     const pattern = startPatterns[key];
     if (setRules('B3/S23')) syncHash();
     resetWorld();
-    if (pattern.rampGenerations) {
+    if (pattern.rampCurves) {
       // The grid stays at its final size and only the float view zooms out, so cells never shift.
-      rowRamp = { pattern: pattern, step: 0, startRows: pattern.startRows, target: pattern.startRows };
-      liveSpan = { x: 0, y: 0 };
-      smoothView = { rows: pattern.startRows, vel: { rows: 0 } };
+      rowRamp = { pattern: pattern, time: 0 };
+      smoothView = { rows: pattern.startRows };
       if (settings.zoom === pattern.rows) setCanvasSize();
     }
     setVisibleRows(pattern.rows);
@@ -1871,7 +1883,137 @@
     }
   }
 
+  // Draggable cubic-bezier editor. The handles move x in [0, 1] and y in [-0.3, 1.3] (a little overshoot is allowed).
+  // SVG y runs downwards, so the value y is drawn as 1 - y.
+  function createEaseEditor(container, curve) {
+    const NS = 'http://www.w3.org/2000/svg';
+    function el(tag, attrs) {
+      const node = document.createElementNS(NS, tag);
+      Object.keys(attrs).forEach(function (key) {
+        node.setAttribute(key, attrs[key]);
+      });
+      return node;
+    }
+    const svg = el('svg', { viewBox: '-0.1 -0.4 1.2 1.8' });
+    svg.style.width = '100%';
+    svg.style.maxWidth = '200px';
+    svg.style.height = 'auto';
+    svg.style.display = 'block';
+    svg.style.touchAction = 'none';
+    svg.style.background = 'rgba(255, 255, 255, 0.04)';
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Easing curve editor, drag the two handles');
+    const frame = el('rect', { x: 0, y: 0, width: 1, height: 1, fill: 'none', stroke: '#888', 'stroke-width': 0.01 });
+    const guide = el('line', { x1: 0, y1: 1, x2: 1, y2: 0, stroke: '#888', 'stroke-width': 0.01, 'stroke-dasharray': '0.03 0.03' });
+    const curvePath = el('path', { fill: 'none', stroke: '#e7f0e9', 'stroke-width': 0.03 });
+    const line1 = el('line', { stroke: '#888', 'stroke-width': 0.01 });
+    const line2 = el('line', { stroke: '#888', 'stroke-width': 0.01 });
+    const handle1 = el('circle', { r: 0.05, fill: '#7fd1ae', cursor: 'grab' });
+    const handle2 = el('circle', { r: 0.05, fill: '#7fd1ae', cursor: 'grab' });
+    [frame, guide, line1, line2, curvePath, handle1, handle2].forEach(function (node) {
+      svg.appendChild(node);
+    });
+
+    function draw() {
+      const a = { x: curve.x1, y: 1 - curve.y1 };
+      const b = { x: curve.x2, y: 1 - curve.y2 };
+      curvePath.setAttribute('d', 'M0 1 C' + a.x + ' ' + a.y + ' ' + b.x + ' ' + b.y + ' 1 0');
+      line1.setAttribute('x1', 0);
+      line1.setAttribute('y1', 1);
+      line1.setAttribute('x2', a.x);
+      line1.setAttribute('y2', a.y);
+      line2.setAttribute('x1', 1);
+      line2.setAttribute('y1', 0);
+      line2.setAttribute('x2', b.x);
+      line2.setAttribute('y2', b.y);
+      handle1.setAttribute('cx', a.x);
+      handle1.setAttribute('cy', a.y);
+      handle2.setAttribute('cx', b.x);
+      handle2.setAttribute('cy', b.y);
+    }
+
+    let active = null;
+    function startDrag(which, event) {
+      event.preventDefault();
+      active = which;
+      svg.setPointerCapture(event.pointerId);
+    }
+    handle1.addEventListener('pointerdown', function (event) { startDrag('1', event); });
+    handle2.addEventListener('pointerdown', function (event) { startDrag('2', event); });
+    svg.addEventListener('pointermove', function (event) {
+      if (!active) return;
+      const point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const local = point.matrixTransform(svg.getScreenCTM().inverse());
+      const x = clamp(local.x, 0, 1);
+      const y = clamp(1 - local.y, -0.3, 1.3);
+      if (active === '1') {
+        curve.x1 = x;
+        curve.y1 = y;
+      } else {
+        curve.x2 = x;
+        curve.y2 = y;
+      }
+      draw();
+    });
+    function stopDrag() {
+      active = null;
+    }
+    svg.addEventListener('pointerup', stopDrag);
+    svg.addEventListener('pointercancel', stopDrag);
+
+    draw();
+    container.appendChild(svg);
+  }
+
+  // Number inputs for the Multum start/end rows and tps. They edit the pattern directly, so a reload uses them.
+  const rampNumberFields = [
+    { id: 'rampStartRows', key: 'startRows', min: 4, max: 100 },
+    { id: 'rampEndRows', key: 'targetRows', min: 4, max: 100 },
+    { id: 'rampStartTps', key: 'startTps', min: 0.1, max: 240 },
+    { id: 'rampEndTps', key: 'endTps', min: 0.1, max: 240 }
+  ];
+  function syncRampNumbers() {
+    const pattern = startPatterns.multum;
+    rampNumberFields.forEach(function (field) {
+      document.getElementById(field.id).value = String(pattern[field.key]);
+    });
+  }
+  function bindRampNumbers() {
+    const pattern = startPatterns.multum;
+    rampNumberFields.forEach(function (field) {
+      const input = document.getElementById(field.id);
+      input.min = String(field.min);
+      input.max = String(field.max);
+      input.addEventListener('input', function () {
+        const value = Number(input.value);
+        if (input.value !== '' && Number.isFinite(value)) pattern[field.key] = clamp(value, field.min, field.max);
+      });
+      input.addEventListener('change', function () {
+        input.value = String(pattern[field.key]);
+      });
+    });
+    syncRampNumbers();
+  }
+
+  function bindRampEditors() {
+    createEaseEditor(document.getElementById('zoomEase'), rampCurves.zoom);
+    createEaseEditor(document.getElementById('speedEase'), rampCurves.speed);
+    bindRampNumbers();
+    [['zoomSeconds', rampCurves.zoom], ['speedSeconds', rampCurves.speed]].forEach(function (pair) {
+      const input = document.getElementById(pair[0]);
+      const curve = pair[1];
+      input.value = String(curve.seconds);
+      input.addEventListener('input', function () {
+        const value = Number(input.value);
+        if (Number.isFinite(value) && value > 0) curve.seconds = value;
+      });
+    });
+  }
+
   function bindControls() {
+    bindRampEditors();
     document.querySelectorAll('input[type="range"]').forEach(function (input) {
       input.addEventListener('input', function (event) {
         updateOutput(event);
@@ -2071,8 +2213,9 @@
       if (event.shiftKey) {
         if (move[0] !== 0) return;
         if (rowRamp) {
-          const rowsNow = clamp(rowRamp.startRows + (move[1] < 0 ? 1 : -1), 4, rowRamp.pattern.rows);
-          rowRamp.startRows = rowsNow;
+          const rowsNow = clamp(rowRamp.pattern.startRows + (move[1] < 0 ? 1 : -1), 4, rowRamp.pattern.rows);
+          rowRamp.pattern.startRows = rowsNow;
+          syncRampNumbers();
           smoothView.rows = rowsNow;
           render();
           return;
