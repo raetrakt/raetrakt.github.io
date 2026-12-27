@@ -101,6 +101,7 @@
   let resizeTimer = 0;
   let lastPointer = null;
   let pointerDown = false;
+  const paintedCells = new Set();
   let webgl = null;
 
   function readString(key, fallback) {
@@ -1054,12 +1055,15 @@
         let cellX = x + ox;
         let cellY = y + oy;
         if (settings.wrap === 'wrap') {
-          cellX = (cellX + cols) % cols;
-          cellY = (cellY + rows) % rows;
+          cellX = ((cellX % cols) + cols) % cols;
+          cellY = ((cellY % rows) + rows) % rows;
         } else if (cellX < 0 || cellX >= cols || cellY < 0 || cellY >= rows) {
           continue;
         }
-        cells[cellY * cols + cellX] = 1;
+        const index = cellY * cols + cellX;
+        if (paintedCells.has(index)) continue;
+        cells[index] = cells[index] ? 0 : 1;
+        paintedCells.add(index);
       }
     }
   }
@@ -1630,15 +1634,13 @@
     return null;
   }
 
-  function validateSnapshot(snapshot) {
-    if (!snapshot || snapshot.format !== 'cgol' || snapshot.version !== 1) return null;
-    if (!Number.isInteger(snapshot.rows) || !Number.isInteger(snapshot.cols)
-      || snapshot.rows < 1 || snapshot.cols < 1 || snapshot.rows * snapshot.cols > 1000000) return null;
-    if (!snapshot.settings || typeof snapshot.settings !== 'object' || Array.isArray(snapshot.settings)) return null;
+  // Returns a checked copy of a settings object, or null when a value is missing or out of range.
+  function validateSettingValues(rawSettings) {
+    if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) return null;
 
     const savedSettings = {};
     for (const key of Object.keys(settings)) {
-      const value = snapshot.settings[key];
+      const value = rawSettings[key];
       const current = settings[key];
       if (typeof current === 'number') {
         const input = document.getElementById(key);
@@ -1672,6 +1674,16 @@
       }
     }
 
+    return savedSettings;
+  }
+
+  function validateSnapshot(snapshot) {
+    if (!snapshot || snapshot.format !== 'cgol' || snapshot.version !== 1) return null;
+    if (!Number.isInteger(snapshot.rows) || !Number.isInteger(snapshot.cols)
+      || snapshot.rows < 1 || snapshot.cols < 1 || snapshot.rows * snapshot.cols > 1000000) return null;
+    const savedSettings = validateSettingValues(snapshot.settings);
+    if (!savedSettings) return null;
+
     const cellCount = snapshot.rows * snapshot.cols;
     const packedLength = Math.ceil(cellCount / 8);
     if (typeof snapshot.cells !== 'string'
@@ -1685,15 +1697,20 @@
     return { settings: savedSettings, rows: snapshot.rows, cols: snapshot.cols, cells: savedCells };
   }
 
-  function restoreSnapshot(snapshot) {
+  // Applies checked settings to the controls and the stage.
+  function applySettings(values) {
     Object.keys(settings).forEach(function (key) {
-      settings[key] = snapshot.settings[key];
+      settings[key] = values[key];
     });
     setControlValues();
     setRules(settings.rule);
     syncMask();
     updateStageColor();
     setCanvasSize();
+  }
+
+  function restoreSnapshot(snapshot) {
+    applySettings(snapshot.settings);
 
     const sameSize = rows === snapshot.rows && cols === snapshot.cols;
     const restoredCells = new Uint8Array(cols * rows);
@@ -1873,14 +1890,94 @@
     }
   }
 
+  // Everything that "Make current settings default" stores beyond settings: Multum ramp values, curves, and export.
+  function extraDefaultsToSave() {
+    const pattern = startPatterns.multum;
+    return {
+      startRows: pattern.startRows,
+      targetRows: pattern.targetRows,
+      startTps: pattern.startTps,
+      endTps: pattern.endTps,
+      zoom: Object.assign({}, rampCurves.zoom),
+      speed: Object.assign({}, rampCurves.speed),
+      exportFps: document.getElementById('exportFps').value,
+      exportDuration: document.getElementById('exportDuration').value,
+    };
+  }
+
+  // Sets Multum ramp values, ease curves and export options from a saved object. Values are clamped to their ranges.
+  function applyExtras(saved) {
+    if (!saved || typeof saved !== 'object') return;
+    const pattern = startPatterns.multum;
+    [['startRows', 4, 100], ['targetRows', 4, 100], ['startTps', 0.1, 240], ['endTps', 0.1, 240]].forEach(function (field) {
+      const value = Number(saved[field[0]]);
+      if (Number.isFinite(value)) pattern[field[0]] = clamp(value, field[1], field[2]);
+    });
+    const limits = { x1: [0, 1], x2: [0, 1], y1: [-0.3, 1.3], y2: [-0.3, 1.3], seconds: [0.5, 3600] };
+    ['zoom', 'speed'].forEach(function (key) {
+      if (!saved[key] || typeof saved[key] !== 'object') return;
+      Object.keys(limits).forEach(function (field) {
+        const value = Number(saved[key][field]);
+        if (Number.isFinite(value)) rampCurves[key][field] = clamp(value, limits[field][0], limits[field][1]);
+      });
+    });
+    ['exportFps', 'exportDuration'].forEach(function (id) {
+      const value = Number(saved[id]);
+      if (saved[id] !== undefined && Number.isFinite(value)) document.getElementById(id).value = String(value);
+    });
+  }
+
   function saveDefaults() {
     try {
-      window.localStorage.setItem(DEFAULTS_STORAGE_KEY, JSON.stringify(settings));
+      window.localStorage.setItem(DEFAULTS_STORAGE_KEY, JSON.stringify(Object.assign({}, settings, { extras: extraDefaultsToSave() })));
       setStatus(messages.defaultsSaved);
     } catch (error) {
       console.error('Could not save CGOL defaults.', error);
       setStatus(messages.defaultsSaveFailed);
     }
+  }
+
+  // The settings file holds the URL settings plus the Multum and export values. It is separate from PNG and MP4 files.
+  function collectSettingsDocument() {
+    return {
+      format: 'cgol-settings',
+      version: 1,
+      settings: Object.assign({}, settings),
+      extras: extraDefaultsToSave(),
+    };
+  }
+
+  function saveSettingsFile() {
+    const body = JSON.stringify(collectSettingsDocument(), null, 2) + '\n';
+    const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'cgol-settings-' + filenamePart(settings.seed) + '-' + filenamePart(settings.rule) + '.json';
+    link.click();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    setStatus(messages.settingsSaved);
+  }
+
+  function loadSettingsText(text) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      parsed = null;
+    }
+    const values = parsed && parsed.format === 'cgol-settings' && parsed.version === 1
+      ? validateSettingValues(parsed.settings)
+      : null;
+    if (!values) {
+      setStatus(messages.settingsLoadFailed);
+      return;
+    }
+    applySettings(values);
+    applyExtras(parsed.extras);
+    refreshRampUi();
+    syncHash();
+    resetScene();
+    setStatus(messages.settingsLoaded);
   }
 
   // Draggable cubic-bezier editor. The handles move x in [0, 1] and y in [-0.3, 1.3] (a little overshoot is allowed).
@@ -1965,6 +2062,7 @@
 
     draw();
     container.appendChild(svg);
+    return draw;
   }
 
   // Number inputs for the Multum start/end rows and tps. They edit the pattern directly, so a reload uses them.
@@ -1997,9 +2095,19 @@
     syncRampNumbers();
   }
 
+  // Ease editors redraw from their curve. A loaded settings file calls these to refresh the visible editors.
+  const easeRedraws = [];
+  function refreshRampUi() {
+    syncRampNumbers();
+    easeRedraws.forEach(function (redraw) { redraw(); });
+    document.getElementById('zoomSeconds').value = String(rampCurves.zoom.seconds);
+    document.getElementById('speedSeconds').value = String(rampCurves.speed.seconds);
+  }
+
   function bindRampEditors() {
-    createEaseEditor(document.getElementById('zoomEase'), rampCurves.zoom);
-    createEaseEditor(document.getElementById('speedEase'), rampCurves.speed);
+    applyExtras(savedDefaults.extras);
+    easeRedraws.push(createEaseEditor(document.getElementById('zoomEase'), rampCurves.zoom));
+    easeRedraws.push(createEaseEditor(document.getElementById('speedEase'), rampCurves.speed));
     bindRampNumbers();
     [['zoomSeconds', rampCurves.zoom], ['speedSeconds', rampCurves.speed]].forEach(function (pair) {
       const input = document.getElementById(pair[0]);
@@ -2140,6 +2248,7 @@
     document.getElementById('clear').addEventListener('click', clearScene);
     document.getElementById('make-defaults').addEventListener('click', saveDefaults);
     document.getElementById('save-png').addEventListener('click', savePng);
+    document.getElementById('save-settings').addEventListener('click', saveSettingsFile);
     document.getElementById('export-video').addEventListener('click', exportVideo);
     document.getElementById('load-kok-corners').addEventListener('click', loadKokWithAchimCorners);
     document.getElementById('load-diehard').addEventListener('click', function () { loadStartPattern('diehard'); });
@@ -2173,6 +2282,13 @@
       event.preventDefault();
       const file = event.dataTransfer.files[0];
       const extension = (file.name.split('.').pop() || '').toLowerCase();
+      if (extension === 'json') {
+        file.text().then(loadSettingsText).catch(function (error) {
+          console.error('Could not load CGOL settings.', error);
+          setStatus(messages.settingsLoadFailed);
+        });
+        return;
+      }
       if (['cells', 'rle', 'lif', 'life', 'txt'].indexOf(extension) !== -1) {
         file.text().then(function (text) {
           loadPatternText(text, file.name);
@@ -2253,6 +2369,7 @@
   canvas.addEventListener('pointerdown', function (event) {
     pointerDown = true;
     lastPointer = null;
+    paintedCells.clear();
     if (event.pointerType !== 'mouse') canvas.setPointerCapture(event.pointerId);
     handlePointer(event);
   });

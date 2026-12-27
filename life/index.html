@@ -227,10 +227,11 @@
           <button type="button" id="clear">Clear</button>
           <button type="button" id="make-defaults">Make current settings default</button>
           <button type="button" id="save-png">Save PNG</button>
+          <button type="button" id="save-settings">Save settings JSON</button>
           <button type="button" id="export-video">Export MP4 video</button>
         </div>
         <input id="pattern-file" type="file" accept=".cells,.rle,.lif,.life,.txt" hidden>
-        <p class="cgol-drop-hint">Drop a Golly .cells/.rle file or saved PNG anywhere on this page.</p>
+        <p class="cgol-drop-hint">Drop a Golly .cells/.rle file, a saved PNG, or a settings .json anywhere on this page.</p>
         <p class="cgol-status" id="status" role="status" aria-live="polite"></p>
       </div>
     </section>
@@ -247,6 +248,9 @@
     "restored": "Scene and settings restored from PNG.",
     "restoredResized": "Settings restored; cells fitted to the current frame.",
     "restoreFailed": "Could not restore a CGOL scene from this PNG.",
+    "settingsSaved": "Settings saved as JSON.",
+    "settingsLoaded": "Settings loaded from JSON.",
+    "settingsLoadFailed": "Could not load settings from this JSON file.",
     "invalidRule": "Rule must use B/S notation with neighbor counts from 0 to 8.",
     "hideSettings": "Hide settings",
     "showSettings": "Show settings",
